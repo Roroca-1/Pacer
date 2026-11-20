@@ -7,14 +7,13 @@ ROOT=$(dirname "$(readlink -f "$0")")
 PREFIX="${PREFIX:-$HOME/.local}"
 D="${DESTDIR:-}"
 LIB="$PREFIX/lib/pacer"                       # paths as seen at run time
-SHARE="$PREFIX/share/pacer"
 LAYERS="$PREFIX/share/vulkan/implicit_layer.d"
 cd "$ROOT"
-if [ ! -f build/x86_64/libVkLayer_pacer.so ] || [ -n "$REBUILD" ]; then
-  if command -v make >/dev/null && command -v g++ >/dev/null; then make -s all || make -s x86_64; fi
+if [ ! -f build/x86_64/libVkLayer_pacer.so ] || [ ! -f build/pacer ] || [ ! -f build/pacer-ctl ] || [ -n "$REBUILD" ]; then
+  if command -v make >/dev/null && command -v gcc >/dev/null; then make -s all || make -s x86_64; fi
 fi
-[ -f build/x86_64/libVkLayer_pacer.so ] || { echo "build failed (need g++, make, vulkan headers)" >&2; exit 1; }
-mkdir -p "$D$LIB/x86_64" "$D$LIB/i386" "$D$LAYERS" "$D$PREFIX/bin" "$D$SHARE" "$D$PREFIX/share/applications"
+[ -f build/x86_64/libVkLayer_pacer.so ] && [ -f build/pacer ] && [ -f build/pacer-ctl ] || { echo "build failed (need gcc, g++, make, qt6-base, zlib)" >&2; exit 1; }
+mkdir -p "$D$LIB/x86_64" "$D$LIB/i386" "$D$LAYERS" "$D$PREFIX/bin" "$D$PREFIX/share/applications"
 for a in x86_64 i386; do
   for f in libVkLayer_pacer.so libpacer_gl.so; do
     if [ -f "build/$a/$f" ]; then
@@ -27,9 +26,7 @@ for a in x86_64 i386; do
     echo "layer ($a): $LAYERS/pacer.$a.json"
   fi
 done
-# OpenGL preload tree indexed by the dynamic loader's $LIB token, so one LD_PRELOAD
-# entry picks the right architecture without "wrong ELF class" noise. Which directory
-# name $LIB expands to differs between distributions; probe it on this machine.
+# OpenGL preload tree indexed by the dynamic loader's $LIB token
 PL="$D$LIB/preload"; rm -rf "$PL"; mkdir -p "$PL"
 LIB64=""
 for cand in lib64 lib x86_64-linux-gnu; do
@@ -45,15 +42,19 @@ for d in lib64:x86_64 x86_64-linux-gnu:x86_64 i386-linux-gnu:i386 "$LIB32:i386";
   mkdir -p "$PL/$n"; ln -sf "../../$a/libpacer_gl.so" "$PL/$n/libpacer_gl.so"
 done
 echo "gl preload: \$LIB=$LIB64 (64-bit), $LIB32 (32-bit)"
-rm -rf "$D$SHARE/gui.new"
-mkdir -p "$D$SHARE/gui.new"
-cp -r gui/pacer "$D$SHARE/gui.new/pacer"
-find "$D$SHARE/gui.new" -name __pycache__ -prune -exec rm -rf {} +
-rm -rf "$D$SHARE/gui" && mv "$D$SHARE/gui.new" "$D$SHARE/gui"
-for b in pacer pacer-ctl pacer-run; do
-  install -m755 "bin/$b" "$D$PREFIX/bin/$b"
-done
-install -Dm644 gui/pacer/pacer.svg "$D$PREFIX/share/icons/hicolor/scalable/apps/pacer.svg"
+
+# Install native compiled binaries + POSIX shell wrapper (no Python runtime needed)
+install -m755 build/pacer "$D$PREFIX/bin/pacer"
+install -m755 build/pacer-ctl "$D$PREFIX/bin/pacer-ctl"
+install -m755 bin/pacer-run "$D$PREFIX/bin/pacer-run"
+
+# Remove legacy Python GUI tree on per-user upgrade
+if [ -z "$D" ] && [ -d "$PREFIX/share/pacer/gui" ]; then
+  rm -rf "$PREFIX/share/pacer/gui"
+  rmdir "$PREFIX/share/pacer" 2>/dev/null || true
+fi
+
+install -Dm644 assets/pacer.svg "$D$PREFIX/share/icons/hicolor/scalable/apps/pacer.svg"
 cat > "$D$PREFIX/share/applications/pacer.desktop" <<DESK
 [Desktop Entry]
 Type=Application
@@ -66,7 +67,7 @@ Terminal=false
 Categories=Game;Utility;
 StartupWMClass=pacer
 DESK
-if [ -z "$D" ]; then   # refresh menus/icon caches when installing for the current user
+if [ -z "$D" ]; then
   command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$PREFIX/share/icons/hicolor" 2>/dev/null || true
   command -v update-desktop-database >/dev/null && update-desktop-database -q "$PREFIX/share/applications" 2>/dev/null || true
   command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
@@ -75,8 +76,6 @@ fi
 if [ -z "$D" ]; then
   CFGBASE="${XDG_CONFIG_HOME:-$HOME/.config}"
   CFG="$CFGBASE/pacer"
-  # Pre-release name was "fpslimiter": migrate presets once and remove its hooks so
-  # two limiter layers never stack in the same game.
   if [ ! -e "$CFG" ] && [ -d "$CFGBASE/fpslimiter" ]; then
     cp -r "$CFGBASE/fpslimiter" "$CFG" && echo "migrated settings from $CFGBASE/fpslimiter"
   fi
@@ -85,7 +84,6 @@ if [ -z "$D" ]; then
           "$PREFIX/bin/fpslimiter" "$PREFIX/bin/fpslimiter-ctl" \
           "$PREFIX/share/applications/fpslimiter.desktop"
     rm -rf "$PREFIX/lib/fpslimiter" "$PREFIX/share/fpslimiter"
-    # keep existing Steam launch options ("fpslimiter-run %command%") working
     [ -e "$PREFIX/bin/fpslimiter-run" ] && ln -sf pacer-run "$PREFIX/bin/fpslimiter-run"
     if [ -f "$CFGBASE/autostart/fpslimiter.desktop" ]; then
       sed "s#^Exec=.*#Exec=$PREFIX/bin/pacer --tray#" "$CFGBASE/autostart/fpslimiter.desktop" > "$CFGBASE/autostart/pacer.desktop"
