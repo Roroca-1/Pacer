@@ -22,6 +22,8 @@ class QTimer;
 namespace pacer {
 
 class FlowLayout;
+class WarmToolTip;
+class HoldDeleteButton;
 class FrameGraph;
 class MainWindow;
 
@@ -56,6 +58,11 @@ signals:
 
 private:
     void loadWidgets();
+    void updateQuickSelection();
+    void updateLayout();
+    void updateHeader();
+    void updateModeSummary();
+    bool eventFilter(QObject *, QEvent *) override;
     void onSliderMoved(int v);
     void onFpsChanged(double v);
     void onEdited();
@@ -83,7 +90,7 @@ private:
 
     QLabel *title_ = nullptr;
     QLabel *chip_ = nullptr;
-    QPushButton *deleteBtn_ = nullptr;
+    HoldDeleteButton *deleteBtn_ = nullptr;
     QLabel *subtitle_ = nullptr;
 
     QFrame *createCard_ = nullptr;
@@ -106,7 +113,15 @@ private:
     QComboBox *present_ = nullptr;
 
     QFrame *liveCard_ = nullptr;
-    QLabel *liveInfo_ = nullptr;
+    QWidget *liveBody_ = nullptr;
+    QWidget *viewport_ = nullptr;
+    QHBoxLayout *deck_ = nullptr;
+    QHBoxLayout *header_ = nullptr;
+    QHBoxLayout *hud_ = nullptr;
+    QHBoxLayout *controls_ = nullptr;
+    QHBoxLayout *footer_ = nullptr;
+    QString fullTitle_, fullSubtitle_, status_;
+    WarmToolTip *quickTips_ = nullptr;
     QComboBox *graphRate_ = nullptr;
     FrameGraph *graph_ = nullptr;
     QMap<QString, QLabel *> stat_;

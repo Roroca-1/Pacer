@@ -70,6 +70,7 @@ private:
     QDoubleSpinBox *fontSize_ = nullptr;
     QCheckBox *tray_ = nullptr;
     QCheckBox *autostart_ = nullptr;
+    QCheckBox *updateAuto_ = nullptr;
     QCheckBox *namesAuto_ = nullptr;
     QPushButton *namesBtn_ = nullptr;
     QLabel *namesLbl_ = nullptr;

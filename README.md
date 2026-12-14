@@ -12,10 +12,10 @@ limiter, rebuilt natively in C11 and Qt6 for Linux.
 
 ## Features
 
-- **Tiny native footprint (~700 KB total)**:
+- **Tiny native footprint (~830 KB total)**:
   - **Pure C11 Vulkan & OpenGL hook layers** (~38–50 KB each, ~174 KB across 64-bit & 32-bit; `libc`-only — zero `libstdc++`, `libm`, `libgcc_s`, or `libatomic`).
   - **Pure C11 `pacer-ctl` CLI** (~19 KB, `libc`-only, sub-millisecond execution).
-  - **Native C++17 Qt6 Widgets GUI** (~492 KB; no Python or PySide6 runtime, event-driven with **0 wakeups/sec** when minimized or in the system tray).
+  - **Native C++17 Qt6 Widgets GUI** (~640 KB; no Python or PySide6 runtime, cached graph backdrop, unfocused auto-throttling, and **0 wakeups/sec** when minimized or in the system tray).
 - **Works with almost everything**: native Vulkan, Proton/Wine with DXVK (D3D9–11), and VKD3D-Proton (D3D12)
   are hooked automatically through an implicit Vulkan layer. Native OpenGL games are hooked via `pacer-run`.
 - **Per-game presets**: pick a running game, set a limit, done. Presets apply automatically every time that
@@ -38,12 +38,13 @@ limiter, rebuilt natively in C11 and Qt6 for Linux.
 - **Refresh-aware quick presets**: automatically lists all clean integer divisors ≥ 30 Hz of your display's
   refresh rate (e.g. 540 Hz → `30, 36, 45, 54, 60, 90, 108, 135, 180, 270, 540, 1080` + `VRR`), locked to the
   display's *exact* refresh rate (e.g. `540.189 Hz`) so pacing never drifts.
-- **Live frametime graph & long-run telemetry**: frametime σ, average `|Δ target|`, frame-start σ (how evenly
-  the game samples input), 1% lows, and configurable graph refresh rate (including `Off` for minimal GUI CPU).
+- **Live frametime oscilloscope & long-run telemetry**: frametime σ, average `|Δ target|`, frame-start σ (how evenly
+  the game samples input), 1% lows, interactive hover-scrub frametime readout, and configurable graph refresh rate (including `Off` for minimal GUI CPU).
 - **Background limit & Vulkan present-mode override**: drop FPS automatically while alt-tabbed, and optionally
   override Vulkan present mode (`FIFO`, `Mailbox`, `Immediate`, `FIFO relaxed`) per game.
+- **Built-in version display & secure auto-updater**: shows the running GUI and installed layer versions (flagging mismatches) in the sidebar footer and **Settings → App**, checks GitHub Releases daily (opt-out), verifies SHA-256 checksums and archive safety, and performs atomic user-prefix updates without interrupting running games (or shows package-manager commands on `/usr` installs).
 - **Clean desktop ergonomics**: 1–20000 FPS, 32- and 64-bit games, draggable resizable sidebar (width remembered),
-  Steam/Faugus/Lutris/Heroic game titles, system tray icon, and start on login.
+  Steam/Faugus/Lutris/Heroic game titles, hold-to-delete with Undo, system tray icon, and start on login.
 
 ## Install
 
@@ -118,8 +119,9 @@ consistency and scheduler granularity.
 
 Pacer has no telemetry. To display clean game titles it downloads one public file — Discord's list of known game
 executables — on first run and then monthly, streaming it into a compact local cache (`~/.cache/pacer`). Your
-process list never leaves your PC. You can turn this off in **Settings → Application → Game names**, in which
-case titles come purely from your local Steam, Faugus, Lutris, and Heroic libraries plus executable names.
+process list never leaves your PC. Optional daily update checks query only GitHub's public Releases API for
+`Roroca-1/Pacer`. Both can be turned off in **Settings → App** (or via `PACER_NO_DOWNLOAD=1` / `PACER_NO_UPDATE_CHECK=1`),
+in which case titles come purely from your local Steam, Faugus, Lutris, and Heroic libraries plus executable names.
 
 ## Files
 
@@ -132,7 +134,7 @@ case titles come purely from your local Steam, Faugus, Lutris, and Heroic librar
 
 ```sh
 make dev        # libraries + native GUI + CLI + headless Vulkan/OpenGL smoke tests
-make test       # pacing accuracy test, pacer-ctl tests, offscreen Qt6 GUI layout & splitter test
+make test       # pacing accuracy test, pacer-ctl tests, updater security tests, offscreen Qt6 GUI layout & splitter test
 VK_IMPLICIT_LAYER_PATH=$PWD/build/dev-manifest build/tests/vk_smoke   # headless Vulkan + OSD (needs a GPU)
 bin/pacer-run build/tests/gl_smoke                                    # headless EGL hook check
 ```

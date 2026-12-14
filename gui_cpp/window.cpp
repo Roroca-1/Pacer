@@ -15,8 +15,11 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
+#include <QPainter>
 #include <QPushButton>
 #include <QScreen>
+#include <QShortcut>
+#include <QTabWidget>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QSystemTrayIcon>
@@ -43,7 +46,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     setWindowTitle(QStringLiteral("Pacer"));
     setWindowIcon(appIcon());
-    resize(1000, 700);
+    resize(1020, 680);
     setMinimumSize(900, 560);
 
     auto *root = new QWidget();
@@ -58,35 +61,44 @@ MainWindow::MainWindow(QWidget *parent)
     splitter_->setObjectName(QStringLiteral("mainSplitter"));
     splitter_->setChildrenCollapsible(false);
     splitter_->setOpaqueResize(true);
-    splitter_->setHandleWidth(7);
+    splitter_->setHandleWidth(5);
     h->addWidget(splitter_);
 
     // Sidebar
-    constexpr int kSideMin = 200;
-    constexpr int kSideMax = 600;
-    constexpr int kSideDefault = 268;
-    constexpr int kStackMin = 580;
+    constexpr int kSideMin = 196;
+    constexpr int kSideMax = 440;
+    constexpr int kSideDefault = 220;
+    constexpr int kStackMin = 450;
 
     auto *side = new QFrame();
     side->setObjectName(QStringLiteral("sidebar"));
     side->setMinimumWidth(kSideMin);
     side->setMaximumWidth(kSideMax);
     auto *sl = new QVBoxLayout(side);
-    sl->setContentsMargins(8, 10, 5, 8);
-    sl->setSpacing(2);
+    sl->setContentsMargins(10, 14, 10, 12);
+    sl->setSpacing(8);
 
     auto *brand = new QHBoxLayout();
     auto *ic = new QLabel();
     ic->setPixmap(appIcon().pixmap(20, 20));
     brand->addWidget(ic);
-    brand->addWidget(makeLabel(QStringLiteral("Pacer"), QStringLiteral("h2")));
+    brand->addWidget(makeLabel("PACER", "brand"));
     brand->addStretch(1);
+    auto *addBtn = new TactileButton("+");
+    addBtn->setObjectName("icon");
+    addBtn->setAccessibleName("Add program");
+    addBtn->setToolTip("Add program");
+    connect(addBtn, &QPushButton::clicked, this, &MainWindow::addProgram);
+    brand->addWidget(addBtn);
+    brand->setContentsMargins(4, 0, 0, 8);
     sl->addLayout(brand);
 
     auto *rhdr = new QHBoxLayout();
-    rhdr->addWidget(makeLabel(QStringLiteral("RUNNING"), QStringLiteral("section")));
+    rhdr->addWidget(makeLabel(QStringLiteral("LIVE"), QStringLiteral("section")));
     rhdr->addStretch(1);
-    filter_ = new QComboBox();
+    rhdr->setSpacing(3);
+    filter_ = new DeckCombo();
+    filter_->setObjectName("filter");
     for (const auto &f : kFilters)
         filter_->addItem(QString::fromUtf8(f.first), QString::fromLatin1(f.second));
     int fidx = filter_->findData(settingsData_.value(QStringLiteral("list_filter"), QStringLiteral("games")));
@@ -110,22 +122,66 @@ MainWindow::MainWindow(QWidget *parent)
     auto *phdr = new QHBoxLayout();
     phdr->addWidget(makeLabel(QStringLiteral("PRESETS"), QStringLiteral("section")));
     phdr->addStretch(1);
-    auto *addBtn = new QPushButton(QStringLiteral("+"));
-    addBtn->setObjectName(QStringLiteral("icon"));
-    addBtn->setToolTip(QStringLiteral("Add a program that is not in the list"));
-    connect(addBtn, &QPushButton::clicked, this, &MainWindow::addProgram);
-    phdr->addWidget(addBtn);
     sl->addLayout(phdr);
 
     presetList_ = new QListWidget();
     presetList_->setItemDelegate(new RowDelegate(presetList_));
     sl->addWidget(presetList_, 2);
 
-    navSettings_ = new QPushButton(QStringLiteral("Settings"));
+    for (auto *list : {runList_, presetList_}) {
+        list->setMouseTracking(true);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    }
+    navSettings_ = new TactileButton("Settings");
+    auto *navLayout = new QHBoxLayout(navSettings_);
+    navLayout->setContentsMargins(0, 0, 9, 0);
+    navLayout->addStretch();
+    auto *shortcut = makeLabel("Ctrl+,", "muted");
+    shortcut->setAttribute(Qt::WA_TransparentForMouseEvents);
+    navLayout->addWidget(shortcut);
+    new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma), this, [this] { openSettings(); });
     navSettings_->setObjectName(QStringLiteral("nav"));
     navSettings_->setCheckable(true);
     connect(navSettings_, &QPushButton::clicked, this, &MainWindow::openSettings);
     sl->addWidget(navSettings_);
+    auto *version = new TactileButton(QStringLiteral("v" PACER_VERSION));
+    version->setObjectName("version");
+    version->setToolTip("Pacer Updates");
+    auto versionFont = version->font();
+    applyTabularNums(versionFont);
+    version->setFont(versionFont);
+    auto *footer = new QHBoxLayout(version);
+    footer->setContentsMargins(0, 0, 10, 0);
+    footer->addStretch();
+    auto *badge = makeLabel("Check", "versionStatus");
+    badge->setAttribute(Qt::WA_TransparentForMouseEvents);
+    footer->addWidget(badge);
+    sl->addWidget(version);
+    connect(&updater_, &Updater::stateChanged, this, [this, version, badge] {
+        using State = Updater::State;
+        State state = updater_.state();
+        bool highlight = state == State::Available || state == State::RestartRequired;
+        switch (state) {
+        case State::UpToDate: badge->setText("● Current"); break;
+        case State::Checking: badge->setText("Checking…"); break;
+        case State::Available: badge->setText("Update ●"); break;
+        case State::Downloading:
+        case State::Installing: badge->setText("Updating…"); break;
+        case State::RestartRequired: badge->setText("Restart ↻"); break;
+        default: badge->setText("Check");
+        }
+        version->setAccessibleName(version->text() + " · " + badge->text());
+        version->setProperty("update", highlight);
+        for (QWidget *w : {static_cast<QWidget *>(version), static_cast<QWidget *>(badge)}) {
+            w->style()->unpolish(w);
+            w->style()->polish(w);
+            w->update();
+        }
+    });
+    connect(&updater_, &Updater::checkStarted, this, [this](qint64 when) {
+        settingsData_["update_last_check"] = QString::number(when);
+        saveSettings(settingsData_);
+    });
     splitter_->addWidget(side);
 
     // Stacked pages
@@ -134,17 +190,20 @@ MainWindow::MainWindow(QWidget *parent)
     welcome_ = new QWidget();
     auto *wl = new QVBoxLayout(welcome_);
     wl->addStretch(1);
-    auto *w1 = makeLabel(QStringLiteral("Select a game"), QStringLiteral("title"));
-    w1->setAlignment(Qt::AlignCenter);
-    auto *w2 = makeLabel(
-        QStringLiteral("Pick a program on the left and create a preset. It is applied automatically every time the "
-                       "program starts and can be changed live while you play. Missing a game? Use + or switch "
-                       "the filter."),
-        QStringLiteral("muted"), true);
-    w2->setAlignment(Qt::AlignCenter);
-    w2->setMaximumWidth(460);
-    wl->addWidget(w1);
-    wl->addWidget(w2, 0, Qt::AlignHCenter);
+    wl->setSpacing(14);
+    auto *mark = new QLabel;
+    mark->setPixmap(makePacerIcon().pixmap(64, 64));
+    wl->addWidget(mark, 0, Qt::AlignCenter);
+    wl->addWidget(makeLabel("Select a game", "title"), 0, Qt::AlignCenter);
+    auto *help = makeLabel("Pick a running game or add a program to set its frame cap. "
+                           "Pacer applies your preset every time the game starts.", "formlabel", true);
+    help->setAlignment(Qt::AlignCenter);
+    help->setMaximumWidth(360);
+    wl->addWidget(help, 0, Qt::AlignCenter);
+    auto *add = new TactileButton("+  Add program");
+    add->setObjectName("primary");
+    connect(add, &QPushButton::clicked, this, &MainWindow::addProgram);
+    wl->addWidget(add, 0, Qt::AlignCenter);
     wl->addStretch(1);
 
     page_ = new PresetPage(this);
@@ -182,14 +241,19 @@ MainWindow::MainWindow(QWidget *parent)
     // Lean timers: 2s /proc scan only while visible; fast timer ONLY when viewing a live running game!
     slow_ = new QTimer(this);
     slow_->setInterval(2000);
-    connect(slow_, &QTimer::timeout, this, [this]() { refresh(false, true); });
+    connect(slow_, &QTimer::timeout, this, [this] {
+        refresh(false, true);
+        if (isActive()) updater_.checkIfDue(parseBool(settingsData_.value("update_auto", "1"), true),
+                                            settingsData_.value("update_last_check").toLongLong());
+    });
 
     fast_ = new QTimer(this);
     connect(fast_, &QTimer::timeout, this, [this]() { tick(true); });
 
     graphRateHz_ = settingsData_.value(QStringLiteral("graph_rate"), QStringLiteral("20")).toInt();
-    if (graphRateHz_ > 0) fast_->setInterval(std::max(16, 1000 / graphRateHz_));
 
+    updatePopover_ = new UpdatePopover(this, version);
+    toast_ = new ToastBanner(this);
     setupWatcher();
     settingsChanged();
     setupTray();
@@ -198,12 +262,26 @@ MainWindow::MainWindow(QWidget *parent)
         !std::getenv("PACER_NO_DOWNLOAD")) {
         auto age = NameResolver::indexAgeDays();
         if (!age.has_value() || *age > 30.0) {
-            QTimer::singleShot(2000, this, &MainWindow::updateNames);
+            // Piggyback on the first visible scan rather than waking a tray-only instance.
+            connect(slow_, &QTimer::timeout, this, [this] {
+                if (parseBool(settingsData_.value("names_auto"), true)) updateNames();
+            }, Qt::SingleShotConnection);
         }
     }
 }
 
 MainWindow::~MainWindow() = default;
+
+void MainWindow::showToast(const QString &text, const QString &actionLabel,
+                           std::function<void()> onAction, int timeoutMs) {
+    toast_->present(text, actionLabel, std::move(onAction), timeoutMs);
+}
+
+void MainWindow::resizeEvent(QResizeEvent *ev) {
+    QMainWindow::resizeEvent(ev);
+    if (toast_) toast_->reposition();
+    if (updatePopover_) updatePopover_->reposition();
+}
 
 void MainWindow::setupWatcher() {
     watcher_ = new QFileSystemWatcher(this);
@@ -245,6 +323,8 @@ void MainWindow::syncTimers() {
         fast_->stop();
         return;
     }
+    int scanInterval = isActiveWindow() ? 2000 : 5000;
+    if (slow_->interval() != scanInterval) slow_->setInterval(scanInterval);
     if (!slow_->isActive()) slow_->start();
 
     bool needFast = (graphRateHz_ > 0) &&
@@ -252,7 +332,7 @@ void MainWindow::syncTimers() {
                     !current_.isEmpty() &&
                     (liveFor(current_) != nullptr);
     if (needFast) {
-        int iv = std::max(16, 1000 / graphRateHz_);
+        int iv = std::max(isActiveWindow() ? 16 : 100, 1000 / graphRateHz_);
         if (fast_->interval() != iv) fast_->setInterval(iv);
         if (!fast_->isActive()) fast_->start();
     } else {
@@ -267,7 +347,9 @@ void MainWindow::showEvent(QShowEvent *ev) {
 }
 
 void MainWindow::hideEvent(QHideEvent *ev) {
+    updatePopover_->hide();
     QMainWindow::hideEvent(ev);
+    page_->flushSave();
     if (splitSave_ && splitSave_->isActive()) {
         splitSave_->stop();
         saveSidebarWidth();
@@ -277,6 +359,8 @@ void MainWindow::hideEvent(QHideEvent *ev) {
 }
 
 void MainWindow::changeEvent(QEvent *ev) {
+    if (ev->type() == QEvent::ActivationChange || ev->type() == QEvent::WindowActivate ||
+        ev->type() == QEvent::WindowDeactivate) syncTimers();
     if (ev->type() == QEvent::WindowStateChange) {
         syncTimers();
         if (isActive()) refresh(true, true);
@@ -307,6 +391,12 @@ void MainWindow::showWindow() {
     activateWindow();
     refresh(true, true);
     syncTimers();
+}
+
+void MainWindow::restartUpdatedApp() {
+    page_->flushSave();
+    saveSidebarWidth();
+    updater_.restartApp(!isActive() && hasTray());
 }
 
 void MainWindow::quitApp() {
@@ -365,7 +455,6 @@ void MainWindow::settingsChanged() {
 
 void MainWindow::setGraphRate(int rate, bool save) {
     graphRateHz_ = rate;
-    if (rate > 0) fast_->setInterval(std::max(16, 1000 / rate));
     if (save) {
         settingsData_.insert(QStringLiteral("graph_rate"), QString::number(rate));
         saveSettings(settingsData_);
@@ -457,13 +546,13 @@ void MainWindow::refresh(bool force, bool scanProcs) {
                          : (info ? info->name : resolver_.title(!s->exe.isEmpty() ? s->exe : s->key));
         QString det, col;
         if (s->background()) {
-            det = QStringLiteral("background");
+            det = QStringLiteral("BG");
             col = QStringLiteral("#ffc861");
         } else if (s->enabled) {
-            det = fmtFps(s->fpsTarget) + QStringLiteral(" fps");
+            det = fmtFps(s->fpsTarget);
             col = QString::fromLatin1(kAccent);
         } else {
-            det = s->apiName() + QStringLiteral(" · off");
+            det = QStringLiteral("OFF");
             col = QStringLiteral("#5aa9ff");
         }
         runRows.append({s->key, nm, det, col, s->exe});
@@ -480,16 +569,9 @@ void MainWindow::refresh(bool force, bool scanProcs) {
         if (seen.contains(p->key) || !shouldShow(p->key, p, nullptr)) continue;
         seen.insert(p->key);
         auto pit = presets.find(p->key);
-        QString det;
-        if (!p->gfx.isEmpty()) det = p->gfx + QStringLiteral(" · not hooked");
+        QString det = QStringLiteral("—");
         QString nm = (pit != presets.end()) ? resolver_.presetTitle(pit.value(), p->name) : p->name;
         runRows.append({p->key, nm, det, QStringLiteral("#4a505b"), p->exe});
-    }
-
-    QHash<QString, const LiveStatus *> liveByKey;
-    for (const LiveStatus &s : live_) {
-        auto it = liveByKey.find(s.key);
-        if (it == liveByKey.end() || s.lastPresentNs > it.value()->lastPresentNs) liveByKey.insert(s.key, &s);
     }
 
     QVector<const Preset *> sortedPresets;
@@ -502,15 +584,9 @@ void MainWindow::refresh(bool force, bool scanProcs) {
     QVector<RowEntry> presetRows;
     presetRows.reserve(sortedPresets.size());
     for (const Preset *pr : sortedPresets) {
-        const LiveStatus *lv = liveByKey.value(pr->key, nullptr);
-        QString col = lv ? (lv->background() ? QStringLiteral("#ffc861")
-                                             : (lv->enabled ? QString::fromLatin1(kAccent)
-                                                            : QStringLiteral("#5aa9ff")))
-                         : QStringLiteral("#3a3f49");
-        QString mlbl = pr->mode == QLatin1String("latency") ? QStringLiteral("low latency")
-                     : (pr->mode == QLatin1String("balanced") ? QStringLiteral("balanced")
-                                                              : QStringLiteral("smooth"));
-        QString det = pr->enabled ? (fmtFps(pr->fps) + QStringLiteral(" · ") + mlbl) : QStringLiteral("off");
+        if (seen.contains(pr->key)) continue;
+        QString col = QStringLiteral("#454d58");
+        QString det = pr->enabled ? fmtFps(pr->fps) : QStringLiteral("OFF");
         const ProcInfo *pi = byKey.value(pr->key, nullptr);
         presetRows.append({pr->key, resolver_.presetTitle(*pr, pi ? pi->name : QString()), det, col, {}});
     }
@@ -526,14 +602,14 @@ void MainWindow::refresh(bool force, bool scanProcs) {
 
     if (stack_->currentWidget() == page_) {
         page_->pollExternal();
-        if (!fast_->isActive()) tick(false);
+        if (!fast_->isActive() || !liveFor(current_)) tick(graphRateHz_ > 0);
     }
     syncTimers();
 }
 
 void MainWindow::fillList(QListWidget *lw, const QVector<RowEntry> &rows, const QString &emptyText) {
     lw->blockSignals(true);
-    QString sel = (lw->currentItem() && lw->currentItem()->isSelected()) ? current_ : QString();
+    QString sel = current_;
     lw->clear();
     for (const RowEntry &r : rows) {
         auto *it = new QListWidgetItem(r.name);
@@ -649,6 +725,7 @@ void MainWindow::tick(bool drawGraph) {
     if (stack_->currentWidget() != page_ || current_.isEmpty() || !isActive()) return;
     const LiveStatus *base = liveFor(current_);
     if (!base) {
+        hasTickHb_ = false;
         page_->updateLive(nullptr, drawGraph);
         return;
     }

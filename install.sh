@@ -44,9 +44,20 @@ done
 echo "gl preload: \$LIB=$LIB64 (64-bit), $LIB32 (32-bit)"
 
 # Install native compiled binaries + POSIX shell wrapper (no Python runtime needed)
-install -m755 build/pacer "$D$PREFIX/bin/pacer"
-install -m755 build/pacer-ctl "$D$PREFIX/bin/pacer-ctl"
-install -m755 bin/pacer-run "$D$PREFIX/bin/pacer-run"
+for src in build/pacer build/pacer-ctl bin/pacer-run; do
+  name=${src##*/}
+  tmp=$(mktemp "$D$PREFIX/bin/.$name.new.XXXXXX")
+  install -m755 "$src" "$tmp"
+  mv -f "$tmp" "$D$PREFIX/bin/$name"
+done
+
+version=$(build/pacer --version 2>/dev/null | awk '$1 == "pacer" {print $2; exit}')
+[ -n "$version" ] || version=$(awk '$1 == "VERSION" {print $3; exit}' Makefile)
+[ -n "$version" ] || exit 1
+tmp=$(mktemp "$D$LIB/.VERSION.new.XXXXXX")
+printf '%s\n' "$version" > "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" "$D$LIB/VERSION"
 
 # Remove legacy Python GUI tree on per-user upgrade
 if [ -z "$D" ] && [ -d "$PREFIX/share/pacer/gui" ]; then

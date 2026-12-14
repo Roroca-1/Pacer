@@ -4,10 +4,12 @@
 #include <QSet>
 #include <QVector>
 #include <memory>
+#include <functional>
 
 #include "config.h"
 #include "live.h"
 #include "names.h"
+#include "updater.h"
 
 class QComboBox;
 class QFileSystemWatcher;
@@ -21,6 +23,8 @@ class QTimer;
 
 namespace pacer {
 
+class ToastBanner;
+class UpdatePopover;
 class PresetPage;
 class SettingsPage;
 
@@ -50,7 +54,11 @@ public:
     void addProgram();
     void updateNames();
     void showWindow();
+    void showToast(const QString &text, const QString &actionLabel = {},
+                   std::function<void()> onAction = {}, int timeoutMs = 3500);
     void quitApp();
+    void restartUpdatedApp();
+    Updater *updater() { return &updater_; }
 
     bool hasTray() const { return tray_ != nullptr; }
 
@@ -66,6 +74,7 @@ public:
     QTimer *slowTimer() const { return slow_; }
 
 protected:
+    void resizeEvent(QResizeEvent *ev) override;
     void showEvent(QShowEvent *ev) override;
     void hideEvent(QHideEvent *ev) override;
     void changeEvent(QEvent *ev) override;
@@ -91,6 +100,8 @@ private:
     void setKeyset(const QString &name, const QSet<QString> &keys);
 
     SettingsMap settingsData_;
+    Updater updater_;
+    UpdatePopover *updatePopover_ = nullptr;
     NameResolver resolver_;
     ProcessScanner scanner_;
     LiveRegistry registry_;
@@ -105,6 +116,7 @@ private:
     uint32_t lastTickHb_ = 0;
     bool hasTickHb_ = false;
 
+    ToastBanner *toast_ = nullptr;
     QSplitter *splitter_ = nullptr;
     QComboBox *filter_ = nullptr;
     QListWidget *runList_ = nullptr;

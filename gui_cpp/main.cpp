@@ -14,7 +14,7 @@
 #include <vector>
 
 #ifndef PACER_VERSION
-#define PACER_VERSION "0.2.0"
+#define PACER_VERSION "0.3.0"
 #endif
 
 static int execCtl(int argc, char **argv) {

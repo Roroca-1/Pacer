@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 #ifndef PACER_VERSION
-#define PACER_VERSION "0.2.0"
+#define PACER_VERSION "0.3.0"
 #endif
 
 #define MAX_KV 64

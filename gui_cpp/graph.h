@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include <QPixmap>
 #include <array>
 
 namespace pacer {
@@ -15,12 +16,21 @@ public:
     void clear();
 
 protected:
+    void mouseMoveEvent(QMouseEvent *ev) override;
+    void leaveEvent(QEvent *) override;
+    void hideEvent(QHideEvent *) override;
     void paintEvent(QPaintEvent *ev) override;
 
 private:
     std::array<float, kMaxPoints> ft_{};
     std::array<float, kMaxPoints> waits_{};
     int count_ = 0;
+    void rebuildBackdrop(float top);
+    QPixmap backdrop_;
+    QSize cachedSize_;
+    float cachedTop_ = 0;
+    QRectF plot_;
+    int hoverX_ = -1;
     float targetMs_ = 0.0f;
 };
 

@@ -225,6 +225,8 @@ void Preset::remove() const {
 
 SettingsMap defaultSettings() {
     return {
+        {QStringLiteral("update_auto"), QStringLiteral("1")},
+        {QStringLiteral("update_last_check"), QStringLiteral("0")},
         {QStringLiteral("hotkeys"), QStringLiteral("1")},
         {QStringLiteral("hotkey_up"), QStringLiteral("ctrl+shift+pgup")},
         {QStringLiteral("hotkey_down"), QStringLiteral("ctrl+shift+pgdn")},

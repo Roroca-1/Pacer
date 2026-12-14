@@ -12,7 +12,8 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QMessageBox>
+#include <QEvent>
+#include <QStyle>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
@@ -25,15 +26,18 @@
 
 namespace pacer {
 
-struct ModeDesc { const char *key; const char *label; const char *desc; };
+struct ModeDesc { const char *key; const char *label; const char *subtitle; const char *tag; const char *summary; const char *desc; };
 static const ModeDesc kModeDescs[3] = {
-    {"smooth", "Smooth",
+    {"smooth", "Smooth", "Absolute time grid · flattest frametimes", "VRR",
+     "Best for single-player games, controllers and VRR.",
      "Releases every frame on a fixed time grid and starts the next one at a constant phase "
      "→ flat frametimes and even animation. Best for single-player, controllers, VRR / V-Sync."},
-    {"latency", "Low latency",
+    {"latency", "Low latency", "Post-present wait · lowest input lag", "FPS",
+     "Best for competitive games and fast input.",
      "Waits right after present, so the game samples input as late as possible. "
      "Lowest input lag; for competitive games."},
-    {"balanced", "Balanced",
+    {"balanced", "Balanced", "Predictive sleep · flat pacing & low CPU", "AUTO",
+     "Adapts to CPU time to keep frame starts even.",
      "Learns the frame's CPU time, sleeps spinlessly after present and wakes just in time "
      "for the grid. Near-Smooth pacing with low latency and low CPU usage."},
 };
@@ -60,7 +64,7 @@ static const PresentDesc kPresentDescs[5] = {
 };
 
 static const QPair<const char *, int> kGraphRates[6] = {
-    {"Off", 0}, {"5 Hz", 5}, {"10 Hz", 10}, {"20 Hz", 20}, {"30 Hz", 30}, {"60 Hz", 60}
+    {"Graph off", 0}, {"5 Hz", 5}, {"10 Hz", 10}, {"20 Hz", 20}, {"30 Hz", 30}, {"60 Hz", 60}
 };
 
 static const ModeDesc &modeDescFor(const QString &m) {
@@ -90,54 +94,142 @@ PresetPage::PresetPage(MainWindow *win, QWidget *parent) : QWidget(parent), win_
     lay->setContentsMargins(16, 12, 16, 12);
     lay->setSpacing(10);
 
-    // Header
-    auto *hdr = new QHBoxLayout();
-    hdr->setSpacing(8);
-    title_ = makeLabel({}, QStringLiteral("title"));
-    hdr->addWidget(title_);
-    chip_ = makeLabel({}, QStringLiteral("chip"));
-    hdr->addWidget(chip_, 0, Qt::AlignVCenter);
-    hdr->addStretch(1);
-    deleteBtn_ = new QPushButton(QStringLiteral("Delete preset"));
-    deleteBtn_->setObjectName(QStringLiteral("danger"));
-    connect(deleteBtn_, &QPushButton::clicked, this, &PresetPage::deletePreset);
-    hdr->addWidget(deleteBtn_);
-    lay->addLayout(hdr);
+    auto [scope, scopeLayout] = makeCard();
+    liveCard_ = scope;
+    scope->setObjectName("scopeCard");
+    scope->setProperty("live", false);
+    scopeLayout->setContentsMargins(14, 11, 14, 12);
+    lay->addWidget(scope);
 
-    subtitle_ = makeLabel({}, QStringLiteral("muted"));
+    header_ = new QHBoxLayout;
+    auto *identity = new QHBoxLayout;
+    title_ = makeLabel({}, "title");
+    title_->setTextFormat(Qt::PlainText);
+    chip_ = makeLabel("Offline", "chip");
+    identity->addWidget(title_);
+    identity->addWidget(chip_);
+    identity->addStretch();
+    header_->addLayout(identity, 1);
+    auto *actions = new QHBoxLayout;
+    graphRate_ = new DeckCombo;
+    graphRate_->setObjectName("rate");
+    for (const auto &gr : kGraphRates) graphRate_->addItem(gr.first, gr.second);
+    graphRate_->setToolTip("Graph refresh rate. Turn off to update only the numbers at the slow scan rate.");
+    actions->addWidget(graphRate_);
+    deleteBtn_ = new HoldDeleteButton;
+    connect(deleteBtn_, &HoldDeleteButton::confirmed, this, &PresetPage::deletePreset);
+    actions->addWidget(deleteBtn_);
+    header_->addLayout(actions);
+    scopeLayout->addLayout(header_);
+    subtitle_ = makeLabel({}, "muted");
+    subtitle_->setTextFormat(Qt::PlainText);
     subtitle_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    lay->addWidget(subtitle_);
+    scopeLayout->addWidget(subtitle_);
 
-    // Create card
+    liveBody_ = new QWidget;
+    liveBody_->setObjectName("telemetry");
+    liveBody_->hide();
+    auto *live = new QVBoxLayout(liveBody_);
+    live->setContentsMargins(0, 0, 0, 0);
+    live->setSpacing(9);
+    scopeLayout->addWidget(liveBody_);
+    hud_ = new QHBoxLayout;
+    auto *fpsBlock = new QWidget;
+    auto *fpsRow = new QHBoxLayout(fpsBlock);
+    auto *fpsReadout = makeLabel("–", "hud");
+    fpsReadout->ensurePolished();
+    fpsReadout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    fpsReadout->setMinimumWidth(fpsReadout->fontMetrics().horizontalAdvance("00.0"));
+    stat_["fps"] = fpsReadout;
+    fpsRow->addWidget(fpsReadout);
+    fpsRow->addWidget(makeLabel("fps", "unit"));
+    fpsRow->addStretch();
+    fpsRow->setContentsMargins(0, 0, 24, 0);
+    fpsRow->setSpacing(6);
+    fpsBlock->setMinimumWidth(fpsReadout->fontMetrics().horizontalAdvance("0000.0") + 44);
+    hud_->addWidget(fpsBlock);
+    auto *metrics = new QHBoxLayout;
+    metrics->setSpacing(7);
+    hud_->addLayout(metrics, 1);
+    live->addLayout(hud_);
+    auto *session = new QHBoxLayout;
+    auto *sessionTips = new WarmToolTip(this);
+    auto metric = [&](QHBoxLayout *row, const char *label, const char *tip = nullptr) {
+        auto *col = new QVBoxLayout;
+        col->setSpacing(1);
+        auto *caption = makeLabel(label, "metricLabel");
+        auto *value = makeLabel("–", "stat");
+        if (tip) {
+            for (auto *w : {caption, value}) {
+                w->setToolTip(tip);
+                sessionTips->add(w);
+            }
+        }
+        col->addWidget(caption);
+        col->addWidget(value);
+        row->addLayout(col, 1);
+        return value;
+    };
+    stat_["avg"] = metric(metrics, "ft");
+    stat_["low"] = metric(metrics, "1% low");
+    stat_["sd"] = metric(metrics, "σ");
+    stat_["wait"] = metric(metrics, "wait");
+    avgReset_ = new TactileButton("Reset σ");
+    avgReset_->setToolTip("Start the session averages again from now");
+    connect(avgReset_, &QPushButton::clicked, this, &PresetPage::resetAvg);
+    metrics->addWidget(avgReset_);
+    graph_ = new FrameGraph;
+    live->addWidget(graph_);
+    auto *line = new QFrame;
+    line->setObjectName("hairline");
+    line->setFixedHeight(1);
+    live->addWidget(line);
+    avgStat_["asd"] = metric(session, "Session σ", "Frametime standard deviation since the last cap change, method change or reset.");
+    avgStat_["adev"] = metric(session, "|Δ|", "Mean absolute difference from the target frametime.");
+    avgStat_["ssd"] = metric(session, "Start σ", "Variation in the interval between frame starts. Lower values mean steadier input sampling.");
+    avgStat_["n"] = metric(session, "Frames / hitches", "Counted frames and excluded long frames since the last reset.");
+    live->addLayout(session);
+
     auto [cc, cl] = makeCard();
     createCard_ = cc;
-    auto *crow = new QHBoxLayout();
-    crow->addWidget(makeLabel(
-        QStringLiteral("No preset for this program. A preset is stored per executable and applied "
-                       "automatically every time it starts."),
-        QStringLiteral("muted"), true), 1);
-    auto *createBtn = new QPushButton(QStringLiteral("Create preset"));
-    createBtn->setObjectName(QStringLiteral("primary"));
+    cc->setObjectName("createCard");
+    auto *crow = new QHBoxLayout;
+    crow->addWidget(makeLabel("Set a frame cap and pacing method for this program. "
+                              "Your preset will apply each time it starts.", "formlabel", true), 1);
+    auto *createBtn = new TactileButton("Create preset");
+    createBtn->setObjectName("primary");
     connect(createBtn, &QPushButton::clicked, this, &PresetPage::createPreset);
     crow->addWidget(createBtn);
     cl->addLayout(crow);
-    lay->addWidget(createCard_);
+    lay->addWidget(cc);
 
-    // Settings form card
-    auto [fc, fl] = makeCard();
-    formCard_ = fc;
-    auto *grid = new QGridLayout();
-    grid->setHorizontalSpacing(12);
-    grid->setVerticalSpacing(8);
-    grid->setColumnStretch(1, 1);
-
-    int r = 0;
-    grid->addWidget(makeLabel(QStringLiteral("Limit"), QStringLiteral("formlabel")), r, 0);
-    auto *lrow = new QHBoxLayout();
-    lrow->setSpacing(8);
-    enabled_ = new QCheckBox(QStringLiteral("Enabled"));
-    lrow->addWidget(enabled_);
-    fps_ = new QDoubleSpinBox();
+    formCard_ = new QFrame;
+    deck_ = new QHBoxLayout(formCard_);
+    deck_->setContentsMargins(0, 0, 0, 0);
+    deck_->setSpacing(12);
+    lay->addWidget(formCard_);
+    auto [capPanel, cap] = makeCard();
+    auto [modePanel, modes] = makeCard();
+    deck_->addWidget(capPanel, 12);
+    deck_->addWidget(modePanel, 10);
+    for (auto *panel : {cap, modes}) {
+        panel->setContentsMargins(14, 13, 14, 13);
+        panel->setSpacing(9);
+    }
+    auto *capHeader = new QHBoxLayout;
+    capHeader->addWidget(makeLabel("FRAME CAP", "deckTitle"));
+    capHeader->addStretch();
+    frametimeLbl_ = makeLabel({}, "metricLabel");
+    capHeader->addWidget(frametimeLbl_);
+    enabled_ = new ToggleSwitch;
+    enabled_->setAccessibleName("Enable frame cap");
+    enabled_->setToolTip("Enable frame cap");
+    capHeader->addWidget(enabled_);
+    cap->addLayout(capHeader);
+    auto *lrow = new QHBoxLayout;
+    lrow->setSpacing(12);
+    cap->addLayout(lrow);
+    fps_ = new DeckSpin();
     fps_->setObjectName(QStringLiteral("fps"));
     fps_->setRange(FPS_MIN, FPS_MAX);
     fps_->setDecimals(2);
@@ -149,69 +241,49 @@ PresetPage::PresetPage(MainWindow *win, QWidget *parent) : QWidget(parent), win_
     slider_ = new QSlider(Qt::Horizontal);
     slider_->setRange(10, 1000);
     lrow->addWidget(slider_, 1);
-    frametimeLbl_ = makeLabel({}, QStringLiteral("muted"));
-    frametimeLbl_->setMinimumWidth(70);
-    lrow->addWidget(frametimeLbl_);
-    grid->addLayout(lrow, r++, 1);
-
     quickLbl_ = makeLabel(QStringLiteral("Quick"), QStringLiteral("formlabel"));
     quickLbl_->setContentsMargins(0, 4, 0, 0);
     quickLbl_->setToolTip(QStringLiteral("FPS values that divide evenly into the display refresh rate (Settings → Display)"));
-    grid->addWidget(quickLbl_, r, 0, Qt::AlignTop);
-    quickRow_ = new FlowLayout(nullptr, 4, 4);
-    vrrBtn_ = new QPushButton(QStringLiteral("VRR"));
-    vrrBtn_->setObjectName(QStringLiteral("quick"));
-    connect(vrrBtn_, &QPushButton::clicked, this, [this]() {
+    cap->addWidget(quickLbl_);
+    quickTips_ = new WarmToolTip(this);
+    quickRow_ = new FlowLayout(nullptr, 5, 5);
+    cap->addLayout(quickRow_);
+    vrrBtn_ = new TactileButton("VRR");
+    vrrBtn_->setObjectName("quick");
+    quickTips_->add(vrrBtn_);
+    connect(vrrBtn_, &QPushButton::clicked, this, [this] {
         fps_->setValue(vrrBtn_->property("fps").toDouble());
     });
     quickRow_->addWidget(vrrBtn_);
-    hzLbl_ = makeLabel({}, QStringLiteral("muted"));
+    hzLbl_ = new QLabel(this);
     hzLbl_->hide();
-    grid->addLayout(quickRow_, r++, 1);
+    cap->addStretch();
 
-    grid->addWidget(makeLabel(QStringLiteral("Method"), QStringLiteral("formlabel")), r, 0);
-    auto *mrow = new QHBoxLayout();
-    mrow->setSpacing(0);
-    modeGroup_ = new QButtonGroup(this);
-    for (int i = 0; i < 3; ++i) {
-        auto *btn = new QPushButton(QString::fromUtf8(kModeDescs[i].label));
-        btn->setObjectName(i == 0 ? QStringLiteral("segL")
-                                  : (i == 2 ? QStringLiteral("segR") : QStringLiteral("seg")));
-        btn->setCheckable(true);
-        btn->setToolTip(QString::fromUtf8(kModeDescs[i].desc));
-        modeGroup_->addButton(btn, i);
-        modeButtons_.insert(QString::fromLatin1(kModeDescs[i].key), btn);
-        mrow->addWidget(btn);
-    }
-    mrow->addStretch(1);
-    grid->addLayout(mrow, r++, 1);
-
-    modeDesc_ = makeLabel({}, QStringLiteral("muted"), true);
-    grid->addWidget(modeDesc_, r++, 1);
-
-    grid->addWidget(makeLabel(QStringLiteral("In background"), QStringLiteral("formlabel")), r, 0);
-    auto *brow = new QHBoxLayout();
-    brow->setSpacing(6);
-    bgCombo_ = new QComboBox();
-    bgCombo_->addItems({QStringLiteral("Use global setting"), QStringLiteral("Don't change"), QStringLiteral("Limit to")});
-    bgCombo_->setToolTip(QStringLiteral("Frame-rate limit while the game window is not focused (alt-tabbed). "
-                                        "Works for X11 / XWayland / Proton games."));
-    brow->addWidget(bgCombo_);
-    bgFps_ = new QDoubleSpinBox();
+    controls_ = new QHBoxLayout;
+    controls_->setSpacing(10);
+    cap->addLayout(controls_);
+    auto *bg = new QVBoxLayout;
+    auto *pm = new QVBoxLayout;
+    controls_->addLayout(bg, 1);
+    controls_->addLayout(pm, 1);
+    bg->setSpacing(5);
+    pm->setSpacing(5);
+    bg->addWidget(makeLabel("In background", "formlabel"));
+    bgCombo_ = new DeckCombo;
+    bgCombo_->addItems({"Use global setting", "Don't change", "Limit to"});
+    bgCombo_->setToolTip("Frame cap when the game loses focus. Works with X11, XWayland and Proton.");
+    bg->addWidget(bgCombo_);
+    bgFps_ = new DeckSpin;
     bgFps_->setRange(1, 1000);
     bgFps_->setDecimals(0);
-    bgFps_->setSuffix(QStringLiteral(" fps"));
+    bgFps_->setSuffix(" fps");
     bgFps_->setValue(30);
-    brow->addWidget(bgFps_);
-    bgHint_ = makeLabel({}, QStringLiteral("muted"));
-    brow->addWidget(bgHint_);
-    brow->addStretch(1);
-    grid->addLayout(brow, r++, 1);
-
-    grid->addWidget(makeLabel(QStringLiteral("Present mode"), QStringLiteral("formlabel")), r, 0);
-    auto *prow = new QHBoxLayout();
-    prow->setSpacing(8);
-    present_ = new QComboBox();
+    bg->addWidget(bgFps_);
+    bgHint_ = makeLabel({}, "muted");
+    bg->addWidget(bgHint_);
+    bg->addStretch();
+    pm->addWidget(makeLabel("Vulkan present mode", "formlabel"));
+    present_ = new DeckCombo();
     for (int i = 0; i < 5; ++i) {
         present_->addItem(QString::fromUtf8(kPresentDescs[i].title));
         present_->setItemData(i, QString::fromUtf8(kPresentDescs[i].tip), Qt::ToolTipRole);
@@ -223,85 +295,40 @@ PresetPage::PresetPage(MainWindow *win, QWidget *parent) : QWidget(parent), win_
                                "(restart, resolution or V-Sync change)."));
         }
     });
-    prow->addWidget(present_);
-    prow->addWidget(makeLabel(QStringLiteral("Vulkan; applies on swapchain re-creation"),
-                              QStringLiteral("muted"), true), 1);
-    grid->addLayout(prow, r++, 1);
+    present_->setToolTip(kPresentDescs[0].tip);
+    pm->addWidget(present_);
+    pm->addWidget(makeLabel("On swapchain recreation", "muted", true));
+    pm->addStretch();
 
-    fl->addLayout(grid);
-    lay->addWidget(formCard_);
-
-    // Live card
-    auto [lc, lv] = makeCard();
-    liveCard_ = lc;
-    auto *lvHdr = new QHBoxLayout();
-    lvHdr->addWidget(makeLabel(QStringLiteral("Live"), QStringLiteral("h2")));
-    liveInfo_ = makeLabel({}, QStringLiteral("muted"));
-    lvHdr->addWidget(liveInfo_, 1);
-    graphRate_ = new QComboBox();
-    for (const auto &gr : kGraphRates) {
-        QString txt = gr.second == 0 ? QStringLiteral("Graph off")
-                                     : QStringLiteral("Graph ") + QString::fromLatin1(gr.first);
-        graphRate_->addItem(txt, gr.second);
+    auto *methodTitle = makeLabel("PACING ENGINE", "deckTitle");
+    methodTitle->setMinimumHeight(24);
+    modes->addWidget(methodTitle);
+    auto *methodTips = new WarmToolTip(this);
+    modeGroup_ = new QButtonGroup(this);
+    for (int i = 0; i < 3; ++i) {
+        const auto &d = kModeDescs[i];
+        auto *btn = new MethodCard(d.label, d.subtitle, d.tag);
+        btn->setObjectName(d.key);
+        btn->setToolTip(d.desc);
+        methodTips->add(btn);
+        modeGroup_->addButton(btn, i);
+        modeButtons_.insert(d.key, btn);
+        modes->addWidget(btn);
     }
-    graphRate_->setToolTip(QStringLiteral("Frametime graph refresh rate (Off saves CPU; stats still update slowly)"));
-    lvHdr->addWidget(graphRate_);
-    lv->addLayout(lvHdr);
+    modeDesc_ = makeLabel({}, "muted", true);
+    modeDesc_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    modes->addWidget(modeDesc_);
+    modes->addStretch();
 
-    graph_ = new FrameGraph();
-    lv->addWidget(graph_);
-
-    auto *statsGrid = new QGridLayout();
-    statsGrid->setHorizontalSpacing(16);
-    statsGrid->setVerticalSpacing(0);
-    static const QPair<const char *, const char *> kShortStats[5] = {
-        {"fps", "fps"}, {"avg", "avg frametime"}, {"low", "1% low"},
-        {"sd", "frametime σ"}, {"wait", "limiter wait"}
-    };
-    for (int i = 0; i < 5; ++i) {
-        QLabel *v = makeLabel(QStringLiteral("–"), QStringLiteral("stat"));
-        statsGrid->addWidget(v, 0, i);
-        statsGrid->addWidget(makeLabel(QString::fromUtf8(kShortStats[i].second), QStringLiteral("muted")), 1, i);
-        stat_.insert(QString::fromLatin1(kShortStats[i].first), v);
-    }
-    lv->addLayout(statsGrid);
-
-    auto *avgRow = new QHBoxLayout();
-    avgRow->setSpacing(16);
-    struct AvgSpec { const char *k; const char *lbl; const char *tip; };
-    static const AvgSpec kAvgSpecs[4] = {
-        {"asd", "avg frametime σ",
-         "Average frametime deviation: standard deviation of every frametime since the limit / method "
-         "last changed (or Reset). Lower = more even frame pacing."},
-        {"adev", "avg |Δ target|",
-         "Mean absolute difference between each frametime and the target frametime."},
-        {"ssd", "frame-start σ",
-         "σ of the time between frame starts (when the game reads input / advances its simulation). "
-         "Uneven frame starts look like judder even when presents are evenly spaced."},
-        {"n", "frames",
-         "Frames in the averages; hitches = frames over 4× the target (loading screens) left out."}
-    };
-    for (const auto &sp : kAvgSpecs) {
-        auto *col = new QVBoxLayout();
-        col->setSpacing(0);
-        QLabel *v = makeLabel(QStringLiteral("–"), QStringLiteral("stat"));
-        v->setToolTip(QString::fromUtf8(sp.tip));
-        col->addWidget(v);
-        col->addWidget(makeLabel(QString::fromUtf8(sp.lbl), QStringLiteral("muted")));
-        avgRow->addLayout(col);
-        avgStat_.insert(QString::fromLatin1(sp.k), v);
-    }
-    avgRow->addStretch(1);
-    avgReset_ = new QPushButton(QStringLiteral("Reset"));
-    avgReset_->setToolTip(QStringLiteral("Start the averages again from now"));
-    connect(avgReset_, &QPushButton::clicked, this, &PresetPage::resetAvg);
-    avgRow->addWidget(avgReset_, 0, Qt::AlignVCenter);
-    lv->addLayout(avgRow);
-
-    lay->addWidget(liveCard_);
-    hint_ = makeLabel({}, QStringLiteral("muted"), true);
-    lay->addWidget(hint_);
+    footer_ = new QHBoxLayout;
+    hint_ = makeLabel({}, "muted", true);
+    footer_->addWidget(hint_, 1);
+    footer_->addWidget(makeLabel("0 wakeups/s in tray", "muted"));
+    lay->addLayout(footer_);
     lay->addStretch(1);
+    viewport_ = scroll->viewport();
+    viewport_->installEventFilter(this);
+    updateLayout();
 
     connect(enabled_, &QCheckBox::toggled, this, &PresetPage::onEdited);
     connect(fps_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &PresetPage::onFpsChanged);
@@ -311,6 +338,61 @@ PresetPage::PresetPage(MainWindow *win, QWidget *parent) : QWidget(parent), win_
     connect(bgCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { onEdited(); });
     connect(bgFps_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { onEdited(); });
     connect(graphRate_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &PresetPage::onGraphRateChanged);
+}
+
+bool PresetPage::eventFilter(QObject *obj, QEvent *ev) {
+    if (obj == viewport_ && ev->type() == QEvent::Resize) updateLayout();
+    return QWidget::eventFilter(obj, ev);
+}
+
+void PresetPage::updateLayout() {
+    const int width = viewport_->width();
+    const int capMin = bgCombo_->minimumSizeHint().width() + present_->minimumSizeHint().width() + 42;
+    const bool compact = width < std::max(690, 46 + capMin * 22 / 12);
+    auto direction = [](bool stack) { return stack ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight; };
+    deck_->setDirection(direction(compact));
+    deck_->setStretch(0, compact ? 0 : 12);
+    deck_->setStretch(1, compact ? 0 : 10);
+    controls_->setDirection(direction(compact && width < capMin + 36));
+    header_->setDirection(direction(width < 680));
+    hud_->setDirection(direction(width < 640));
+    footer_->setDirection(direction(width < 610));
+    updateHeader();
+    updateModeSummary();
+}
+
+void PresetPage::updateHeader() {
+    int available = std::max(1, viewport_->width()-68);
+    if (header_->direction() == QBoxLayout::LeftToRight)
+        available -= graphRate_->sizeHint().width() + (preset_ ? deleteBtn_->sizeHint().width() : 0) + 22;
+    chip_->setText(chip_->fontMetrics().elidedText(status_, Qt::ElideRight, std::max(80, available - 122)));
+    chip_->setToolTip(status_);
+    title_->setToolTip(fullTitle_);
+    title_->setText(title_->fontMetrics().elidedText(fullTitle_, Qt::ElideRight,
+                                                     std::max(50, available - chip_->sizeHint().width() - 12)));
+    subtitle_->setToolTip(fullSubtitle_);
+    subtitle_->setText(subtitle_->fontMetrics().elidedText(fullSubtitle_, Qt::ElideRight,
+                                                           std::max(1, viewport_->width() - 70)));
+}
+
+void PresetPage::updateModeSummary() {
+    if (!preset_) return;
+    modeDesc_->setText(modeDescFor(preset_->mode).summary);
+    modeDesc_->setFixedHeight(2 * modeDesc_->fontMetrics().lineSpacing() + 2);
+}
+
+void PresetPage::updateQuickSelection() {
+    auto highlight = [this](QPushButton *b) {
+        double target = b->property("fps").toDouble();
+        bool active = std::abs(fps_->value() - target) <= target * .003;
+        if (b->property("active").toBool() == active) return;
+        b->setProperty("active", active);
+        b->style()->unpolish(b);
+        b->style()->polish(b);
+        b->update();
+    };
+    for (auto *b : quickBtns_) highlight(b);
+    highlight(vrrBtn_);
 }
 
 void PresetPage::updateRefresh(double hz) {
@@ -330,7 +412,7 @@ void PresetPage::updateRefresh(double hz) {
         quickBtns_.clear();
         for (int i = 0; i < vals.size(); ++i) {
             double v = vals[i];
-            auto *qb = new QPushButton(fmtFps(v));
+            auto *qb = new TactileButton(fmtFps(v));
             qb->setObjectName(QStringLiteral("quick"));
             qb->setProperty("fps", v);
             double ratio = v / hz;
@@ -347,6 +429,7 @@ void PresetPage::updateRefresh(double hz) {
                            .arg(hz, 0, 'f', 3);
             }
             qb->setToolTip(tip);
+            quickTips_->add(qb);
             connect(qb, &QPushButton::clicked, this, [this, v]() { fps_->setValue(v); });
             quickRow_->insertWidget(i, qb);
             quickBtns_.append(qb);
@@ -362,6 +445,12 @@ void PresetPage::updateRefresh(double hz) {
                            ? QStringLiteral("Quick · %1 Hz").arg(std::llround(hz))
                            : QStringLiteral("Quick · %1 Hz").arg(hz, 0, 'f', 2));
 
+    updateQuickSelection();
+    const auto &s = win_->settingsData();
+    hint_->setText(parseBool(s.value("hotkeys"), true)
+        ? QString("In game  %1 / %2  cap  ·  %3  toggle  ·  %4  method")
+            .arg(s.value("hotkey_up"), s.value("hotkey_down"), s.value("hotkey_toggle"), s.value("hotkey_mode"))
+        : QStringLiteral("In-game hotkeys disabled"));
     loading_ = true;
     slider_->setRange(10, int(std::max(1000.0, hz * 4.0)));
     if (preset_) slider_->setValue(std::clamp(int(std::llround(preset_->fps)), slider_->minimum(), slider_->maximum()));
@@ -376,6 +465,7 @@ void PresetPage::flushSave() {
 }
 
 void PresetPage::showKey(const QString &key, const QString &name, const QString &exe) {
+    deleteBtn_->cancel();
     flushSave();
     key_ = key;
     preset_ = Preset::load(key);
@@ -401,10 +491,8 @@ void PresetPage::showKey(const QString &key, const QString &name, const QString 
 void PresetPage::loadWidgets() {
     loading_ = true;
     bool has = preset_.has_value();
-    title_->setText(has ? win_->resolver()->presetTitle(*preset_, name_) : name_);
-    QString sub = QStringLiteral("key: ") + key_;
-    if (!exe_.isEmpty()) sub += QStringLiteral("   ·   ") + exe_;
-    subtitle_->setText(sub);
+    fullTitle_ = has ? win_->resolver()->presetTitle(*preset_, name_) : name_;
+    updateHeader();
 
     createCard_->setVisible(!has);
     formCard_->setVisible(has);
@@ -416,7 +504,7 @@ void PresetPage::loadWidgets() {
         slider_->setValue(std::clamp(int(std::llround(preset_->fps)), slider_->minimum(), slider_->maximum()));
         if (auto *mb = modeButtons_.value(preset_->mode, modeButtons_.value(QStringLiteral("smooth"))))
             mb->setChecked(true);
-        modeDesc_->setText(QString::fromUtf8(modeDescFor(preset_->mode).desc));
+        updateModeSummary();
         int pidx = kPresentModes.indexOf(preset_->presentMode);
         present_->setCurrentIndex(pidx >= 0 ? pidx : 0);
 
@@ -433,6 +521,7 @@ void PresetPage::loadWidgets() {
         }
         refreshBgWidgets();
         frametimeLbl_->setText(QStringLiteral("%1 ms").arg(1000.0 / preset_->fps, 0, 'f', 3));
+        updateQuickSelection();
         savedSig_ = fileSig(preset_->path());
     } else {
         savedSig_ = FileSig{};
@@ -444,6 +533,7 @@ void PresetPage::refreshBgWidgets() {
     int i = bgCombo_->currentIndex();
     bgFps_->setVisible(i == 2);
     double g = win_->settingsData().value(QStringLiteral("background_fps"), QStringLiteral("0")).toDouble();
+    bgHint_->setVisible(i == 0);
     if (i == 0)
         bgHint_->setText(g > 0.0 ? QStringLiteral("global: %1 fps").arg(QString::number(g, 'g'))
                                  : QStringLiteral("global: off"));
@@ -472,6 +562,7 @@ void PresetPage::onFpsChanged(double v) {
     slider_->setValue(std::clamp(int(std::llround(v)), slider_->minimum(), slider_->maximum()));
     loading_ = false;
     frametimeLbl_->setText(QStringLiteral("%1 ms").arg(1000.0 / v, 0, 'f', 3));
+    updateQuickSelection();
     onEdited();
 }
 
@@ -481,7 +572,7 @@ void PresetPage::onEdited() {
     preset_->fps = std::round(fps_->value() * 1000.0) / 1000.0;
     int mid = std::clamp(modeGroup_->checkedId(), 0, 2);
     preset_->mode = kModes[mid];
-    modeDesc_->setText(QString::fromUtf8(modeDescFor(preset_->mode).desc));
+    updateModeSummary();
     int pidx = std::clamp(present_->currentIndex(), 0, int(kPresentModes.size()) - 1);
     preset_->presentMode = kPresentModes[pidx];
     int bgi = bgCombo_->currentIndex();
@@ -505,7 +596,7 @@ void PresetPage::saveNow() {
 
 void PresetPage::onGraphRateChanged(int) {
     int v = graphRate_->currentData().toInt();
-    graph_->setVisible(v > 0);
+    graph_->setVisible(v > 0 && !lastWasEmpty_);
     win_->setGraphRate(v, true);
 }
 
@@ -529,14 +620,31 @@ void PresetPage::createPreset() {
 
 void PresetPage::deletePreset() {
     if (!preset_) return;
-    if (QMessageBox::question(this, QStringLiteral("Delete preset"),
-                              QStringLiteral("Delete the preset for “%1”?").arg(preset_->name)) != QMessageBox::Yes)
+    const Preset removed = *preset_;
+    removed.remove();
+    if (fileSig(removed.path()).size >= 0) {
+        win_->showToast("Could not delete preset for " + removed.name);
         return;
+    }
     saveTimer_->stop();
-    preset_->remove();
     preset_.reset();
     loadWidgets();
     emit changed();
+    win_->showToast("Deleted preset for " + removed.name, "Undo", [this, removed] {
+        if (fileSig(removed.path()).size >= 0) {
+            win_->showToast("A new preset already exists for " + removed.name);
+            return;
+        }
+        if (!removed.save()) {
+            win_->showToast("Could not restore preset for " + removed.name);
+            return;
+        }
+        if (key_ == removed.key) {
+            preset_ = removed;
+            loadWidgets();
+        }
+        emit changed();
+    }, 5000);
 }
 
 void PresetPage::updateLive(const LiveStatus *st, bool drawGraph) {
@@ -546,51 +654,57 @@ void PresetPage::updateLive(const LiveStatus *st, bool drawGraph) {
         hasRenderedHb_ = false;
         lastDrewGraph_ = false;
         lastRenderedHb_ = 0;
-        repolish(chip_, QStringLiteral("chip"));
-        chip_->setText(QStringLiteral("not running"));
-        liveInfo_->clear();
+        liveBody_->hide();
+        liveCard_->setProperty("live", false);
+        liveCard_->style()->unpolish(liveCard_);
+        liveCard_->style()->polish(liveCard_);
+        repolish(chip_, "chip");
+        status_ = "Offline";
+        fullSubtitle_ = "key: " + key_;
+        updateHeader();
         graph_->clear();
-        for (auto *v : stat_) v->setText(QStringLiteral("–"));
+        for (auto *v : stat_) v->setText("–");
         updateAvg(nullptr);
-        const auto &s = win_->settingsData();
-        hint_->setText(QStringLiteral("In game: %1 / %2 change the limit · %3 on/off · %4 method")
-                           .arg(s.value(QStringLiteral("hotkey_up")),
-                                s.value(QStringLiteral("hotkey_down")),
-                                s.value(QStringLiteral("hotkey_toggle")),
-                                s.value(QStringLiteral("hotkey_mode"))));
+        avgBase_ = {};
         return;
     }
 
-    bool wantGraph = drawGraph && graph_->isVisible();
-    if (!lastWasEmpty_ && hasRenderedHb_ && st->heartbeat == lastRenderedHb_ && (!wantGraph || lastDrewGraph_))
-        return; // heartbeat unchanged and graph already up to date -> zero work!
+    bool graphOn = graphRate_->currentData().toInt() > 0;
+    bool wantGraph = drawGraph && graphOn;
+    if (hasRenderedHb_ && st->heartbeat == lastRenderedHb_ && (!wantGraph || lastDrewGraph_))
+        return;
+    if (lastWasEmpty_) {
+        liveCard_->setProperty("live", true);
+        liveCard_->style()->unpolish(liveCard_);
+        liveCard_->style()->polish(liveCard_);
+        graph_->setVisible(graphOn);
+        liveBody_->show();
+    }
     lastWasEmpty_ = false;
     hasRenderedHb_ = true;
     lastRenderedHb_ = st->heartbeat;
     lastDrewGraph_ = wantGraph;
 
-    if (st->background()) {
-        repolish(chip_, QStringLiteral("chipBg"));
-        chip_->setText(QStringLiteral("background · ") + st->apiName());
-    } else {
-        repolish(chip_, QStringLiteral("chipLive"));
-        chip_->setText(QStringLiteral("live · ") + st->apiName());
+    QString state = st->background() ? "Background" : st->enabled ? "Live" : "Limiter off";
+    QString status = state + " · " + st->apiName();
+    if (st->width) status += QString(" · %1×%2").arg(st->width).arg(st->height);
+    if (st->api == 1 && st->presentMode < 4) {
+        static const char *labels[] = {"Immediate", "Mailbox", "FIFO", "FIFO relaxed"};
+        status += QString(" · ") + labels[st->presentMode];
+    }
+    QString sub = QString("%1 · pid %2").arg(st->exe.isEmpty() ? key_ : basenameAny(st->exe)).arg(st->pid);
+    if (status_ != status || fullSubtitle_ != sub) {
+        repolish(chip_, st->background() ? "chipBg" : st->enabled ? "chipLive" : "chipOff");
+        status_ = status;
+        fullSubtitle_ = sub;
+        updateHeader();
     }
 
     std::array<float, 256> ftBuf{};
     std::array<float, 256> waitBuf{};
     int n = st->recentFrames(240, ftBuf.data(), waitBuf.data());
 
-    QString res = st->width ? QStringLiteral("%1×%2  ").arg(st->width).arg(st->height) : QString();
-    QString pm = (st->api == 1 && st->presentMode != 0xffffffffu)
-                     ? (st->presentModeName() + QStringLiteral("  "))
-                     : QString();
-    QString state = st->enabled
-                        ? QStringLiteral("limit %1 · %2").arg(fmtFps(st->fpsTarget), st->modeName())
-                        : QStringLiteral("limiter off");
-    liveInfo_->setText(QStringLiteral("   pid %1  %2%3%4").arg(st->pid).arg(res, pm, state));
-
-    if (drawGraph && graph_->isVisible()) {
+    if (wantGraph) {
         float tgt = (st->enabled && st->fpsTarget > 0.0f) ? (1000.0f / st->fpsTarget) : 0.0f;
         graph_->setData(ftBuf.data(), waitBuf.data(), n, tgt);
     }
@@ -613,7 +727,7 @@ void PresetPage::updateLive(const LiveStatus *st, bool drawGraph) {
         std::sort(sorted.begin(), sorted.begin() + cnt);
         float p99 = sorted[size_t(std::min(cnt - 1, int(cnt * 0.99)))];
 
-        stat_[QStringLiteral("fps")]->setText(QString::number(1000.0 / avg, 'f', 1));
+        stat_[QStringLiteral("fps")]->setText(QString::number(avg > 0.0 ? 1000.0 / avg : 0.0, 'f', 1));
         stat_[QStringLiteral("avg")]->setText(QStringLiteral("%1 ms").arg(avg, 0, 'f', 2));
         stat_[QStringLiteral("low")]->setText(QString::number(p99 > 0.0f ? 1000.0 / p99 : 0.0, 'f', 1));
         stat_[QStringLiteral("sd")]->setText(QStringLiteral("%1 ms").arg(sd, 0, 'f', 2));
@@ -628,8 +742,8 @@ void PresetPage::resetAvg() {
         avgStat_[QStringLiteral("asd")]->setText(QStringLiteral("–"));
         avgStat_[QStringLiteral("adev")]->setText(QStringLiteral("–"));
         avgStat_[QStringLiteral("ssd")]->setText(QStringLiteral("–"));
-        avgStat_[QStringLiteral("n")]->setText(QStringLiteral("0"));
-        avgStat_[QStringLiteral("n")]->setToolTip(QStringLiteral("0 frames over 0 s; 0 hitch(es) > 4× target excluded"));
+        avgStat_[QStringLiteral("n")]->setText(QStringLiteral("0 / 0"));
+        avgStat_[QStringLiteral("n")]->setToolTip(QStringLiteral("No frames since reset."));
     }
 }
 
@@ -660,10 +774,9 @@ void PresetPage::updateAvg(const LiveStatus *st) {
     double secs = std::max(0.0, double(a.n) * a.mean / 1000.0);
     QString dur = secs < 120.0 ? QStringLiteral("%1 s").arg(std::llround(secs))
                                : QStringLiteral("%1 min").arg(std::llround(secs / 60.0));
-    avgStat_[QStringLiteral("n")]->setText(a.n > 1 ? QStringLiteral("%1 · %2").arg(a.n).arg(dur)
-                                                   : QString::number(a.n));
+    avgStat_["n"]->setText(QString("%1 / %2").arg(a.n).arg(a.hitches));
     avgStat_[QStringLiteral("n")]->setToolTip(
-        QStringLiteral("%1 frames over %2; %3 hitch(es) > 4× target excluded")
+        QStringLiteral("%1 frames over %2. Excluded %3 unusually long frames.")
             .arg(a.n).arg(dur).arg(a.hitches));
 }
 

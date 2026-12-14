@@ -1,6 +1,16 @@
 #pragma once
 
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QDialog>
+#include <QElapsedTimer>
+#include <QFrame>
+#include <QPointer>
+#include <QPushButton>
+#include <QTimer>
+#include <QVariantAnimation>
+#include <functional>
 #include <QIcon>
 #include <QLayout>
 #include <QMap>
@@ -24,6 +34,25 @@ class QVBoxLayout;
 namespace pacer {
 
 class NameResolver;
+class MainWindow;
+struct InstallInfo;
+
+QString layerStatus(const InstallInfo &info);
+QWidget *makeUpdateControls(MainWindow *win, QFrame *popover = nullptr);
+
+class UpdatePopover : public QFrame {
+    Q_OBJECT
+public:
+    UpdatePopover(MainWindow *win, QPushButton *anchor);
+    void reposition();
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+private:
+    QPushButton *anchor_;
+    QVariantAnimation entrance_;
+    QPoint origin_;
+};
 
 constexpr const char *kAccent = "#2bd47c";
 
@@ -51,6 +80,123 @@ void applyAppearance(QApplication *app, const QMap<QString, QString> &settings);
 QLabel *makeLabel(const QString &text, const QString &objName = {}, bool wrap = false);
 QPair<QFrame *, QVBoxLayout *> makeCard(const QString &title = {});
 void repolish(QWidget *w, const QString &objName);
+
+void applyTabularNums(QFont &font);
+bool motionEnabled();
+int animDuration(int ms);
+QEasingCurve easeOutCurve();
+
+class DeckCombo : public QComboBox {
+protected:
+    void paintEvent(QPaintEvent *) override;
+};
+
+class DeckSpin : public QDoubleSpinBox {
+protected:
+    void paintEvent(QPaintEvent *) override;
+};
+
+class ToggleSwitch : public QCheckBox {
+    Q_OBJECT
+public:
+    explicit ToggleSwitch(const QString &text = {}, QWidget *parent = nullptr);
+    QSize sizeHint() const override;
+protected:
+    bool hitButton(const QPoint &p) const override;
+    void paintEvent(QPaintEvent *) override;
+    void hideEvent(QHideEvent *) override;
+private:
+    QVariantAnimation slide_;
+};
+
+class TactileButton : public QPushButton {
+    Q_OBJECT
+public:
+    explicit TactileButton(const QString &text, QWidget *parent = nullptr);
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void focusInEvent(QFocusEvent *) override;
+    void hideEvent(QHideEvent *) override;
+    virtual void paintFace(QPainter &p);
+    double pressScale_ = 0.97;
+    void resetPress();
+private:
+    bool keyboardFocus_ = false;
+    QVariantAnimation press_;
+};
+
+class MethodCard : public TactileButton {
+    Q_OBJECT
+public:
+    MethodCard(const QString &title, const QString &subtitle, const QString &tag);
+    QSize sizeHint() const override;
+protected:
+    void paintFace(QPainter &p) override;
+    void enterEvent(QEnterEvent *) override;
+    void leaveEvent(QEvent *) override;
+    void hideEvent(QHideEvent *) override;
+private:
+    void transition();
+    QString subtitle_, tag_;
+    QVariantAnimation wash_;
+};
+
+class HoldDeleteButton : public TactileButton {
+    Q_OBJECT
+public:
+    HoldDeleteButton();
+    void cancel();
+signals:
+    void confirmed();
+protected:
+    void paintFace(QPainter &p) override;
+    void keyPressEvent(QKeyEvent *) override;
+    void keyReleaseEvent(QKeyEvent *) override;
+    void hideEvent(QHideEvent *) override;
+    void focusOutEvent(QFocusEvent *) override;
+    void changeEvent(QEvent *) override;
+private:
+    QTimer deadline_;
+    QVariantAnimation fill_;
+    int heldKey_ = 0;
+};
+
+class WarmToolTip : public QObject {
+public:
+    explicit WarmToolTip(QObject *parent);
+    void add(QWidget *w);
+protected:
+    bool eventFilter(QObject *obj, QEvent *ev) override;
+private:
+    void reveal();
+    QPointer<QWidget> target_;
+    QTimer delay_;
+    QElapsedTimer warm_;
+    bool shown_ = false;
+};
+
+class ToastBanner : public QFrame {
+    Q_OBJECT
+public:
+    explicit ToastBanner(QWidget *parent);
+    void present(const QString &text, const QString &actionLabel,
+                 std::function<void()> action, int timeoutMs);
+    void reposition();
+protected:
+    void enterEvent(QEnterEvent *) override;
+    void leaveEvent(QEvent *) override;
+    void hideEvent(QHideEvent *) override;
+    void showEvent(QShowEvent *) override;
+private:
+    void pause();
+    void resume();
+    int remaining_ = 0;
+    QLabel *text_;
+    QPushButton *actionButton_;
+    std::function<void()> action_;
+    QVariantAnimation entrance_;
+    QTimer dismiss_;
+};
 
 class RowDelegate : public QStyledItemDelegate {
     Q_OBJECT
@@ -105,6 +251,7 @@ signals:
 
 protected:
     bool eventFilter(QObject *obj, QEvent *ev) override;
+    void hideEvent(QHideEvent *ev) override;
 
 private:
     void setVal(const QString &t);

@@ -1,6 +1,8 @@
 #include "graph.h"
 #include "widgets.h"
 
+#include <QGuiApplication>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -11,13 +13,15 @@
 namespace pacer {
 
 FrameGraph::FrameGraph(QWidget *parent) : QWidget(parent) {
-    setMinimumHeight(120);
+    setMinimumHeight(124);
+    setMouseTracking(true);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setAttribute(Qt::WA_OpaquePaintEvent, true);
 }
 
 void FrameGraph::clear() {
     if (count_ == 0 && targetMs_ == 0.0f) return; // zero redundant repaints
+    hoverX_ = -1;
     count_ = 0;
     targetMs_ = 0.0f;
     update();
@@ -41,72 +45,128 @@ void FrameGraph::setData(const float *ft, const float *waits, int count, float t
     update();
 }
 
-void FrameGraph::paintEvent(QPaintEvent *) {
-    QPainter g(this);
-    g.setRenderHint(QPainter::Antialiasing, true);
-    g.fillRect(rect(), QColor(QStringLiteral("#0f1114")));
+static QFont graphFont() {
+    QFont f = QGuiApplication::font();
+    f.setPixelSize(11);
+    applyTabularNums(f);
+    return f;
+}
 
-    QFont f = font();
-    f.setPointSizeF(std::max(7.0, f.pointSizeF() - 1.5));
-    g.setFont(f);
-    int lw = g.fontMetrics().horizontalAdvance(QStringLiteral("000.0")) + 8;
-    QRect r = rect().adjusted(lw, 6, -6, -6);
-
-    float top = std::max(targetMs_ > 0.0f ? targetMs_ * 2.0f : 0.0f, 2.0f);
-    for (int i = 0; i < count_; ++i) top = std::max(top, ft_[size_t(i)] * 1.15f);
-    top = std::min(top, 100.0f);
-
-    const QColor gridCol(QStringLiteral("#1f2329"));
-    const QColor textCol(QStringLiteral("#5d636d"));
-    for (double frac : {0.0, 0.5, 1.0}) {
-        int y = int(r.bottom() - frac * r.height());
-        g.setPen(QPen(gridCol, 1));
-        g.drawLine(r.left(), y, r.right(), y);
-        g.setPen(textCol);
-        g.drawText(0, y - 7, lw - 5, 14, Qt::AlignRight | Qt::AlignVCenter,
-                   QString::number(top * frac, 'f', 1));
+void FrameGraph::rebuildBackdrop(float top) {
+    cachedSize_ = size();
+    cachedTop_ = top;
+    const qreal dpr = devicePixelRatioF();
+    backdrop_ = QPixmap(qCeil(width()*dpr), qCeil(height()*dpr));
+    backdrop_.setDevicePixelRatio(dpr);
+    backdrop_.fill(QColor("#0d1116"));
+    QPainter p(&backdrop_);
+    p.setFont(graphFont());
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(QColor("#07090c"));
+    p.setPen(QColor("#1b2029"));
+    p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5), 8, 8);
+    p.setRenderHint(QPainter::Antialiasing, false);
+    int gutter = p.fontMetrics().horizontalAdvance("100.0") + 16;
+    plot_ = QRectF(rect()).adjusted(gutter, 13, -10, -13);
+    for (int i = 0; i <= 4; ++i) {
+        int y = qRound(plot_.bottom() - i * plot_.height()/4);
+        p.setPen(QColor("#1b2029"));
+        p.drawLine(gutter, y, width()-10, y);
+        p.setPen(QColor("#748192"));
+        p.drawText(2, y-9, gutter-10, 18, Qt::AlignVCenter | Qt::AlignRight,
+                   QString::number(top*i/4, 'f', 1));
     }
+}
 
-    if (count_ == 0) {
-        g.setPen(textCol);
-        g.drawText(r, Qt::AlignCenter, QStringLiteral("no frames"));
+void FrameGraph::mouseMoveEvent(QMouseEvent *ev) {
+    int x = ev->pos().x();
+    if (hoverX_ == x) return;
+    hoverX_ = x;
+    update();
+}
+
+void FrameGraph::leaveEvent(QEvent *) {
+    if (hoverX_ < 0) return;
+    hoverX_ = -1;
+    update();
+}
+
+void FrameGraph::hideEvent(QHideEvent *) { hoverX_ = -1; }
+
+void FrameGraph::paintEvent(QPaintEvent *) {
+    if (width() <= 0 || height() <= 0) return;
+    float maxMs = std::max(2.f, targetMs_ * 1.5f);
+    for (int i = 0; i < count_; ++i) maxMs = std::max(maxMs, ft_[i] * 1.15f);
+    // Quantize the range so small fluctuations don't invalidate the grid.
+    float step = maxMs < 10 ? 1 : 4;
+    float top = std::min(100.f, std::ceil(maxMs/step)*step);
+    if (cachedSize_ != size() || backdrop_.devicePixelRatio() != devicePixelRatioF() || cachedTop_ != top)
+        rebuildBackdrop(top);
+    QPainter p(this);
+    p.drawPixmap(0, 0, backdrop_);
+    if (plot_.width() < 1) return;
+    p.setFont(graphFont());
+    if (!count_) {
+        p.setPen(QColor("#748192"));
+        p.drawText(plot_, Qt::AlignCenter, "Waiting for frames");
         return;
     }
 
-    const double dx = double(r.width()) / double(kMaxPoints - 1);
-    const double x0 = double(r.right()) - double(count_ - 1) * dx;
-    auto yOf = [&](float v) -> double {
-        double d = std::isfinite(v) ? double(v) : 0.0;
-        double clamped = std::clamp(d, 0.0, double(top));
-        return double(r.bottom()) - (clamped / double(top)) * double(r.height());
+    const double dx = plot_.width()/(kMaxPoints-1);
+    const double x0 = plot_.right() - (count_-1)*dx;
+    auto yOf = [&](float v) {
+        return plot_.bottom() - plot_.height() * (std::isfinite(v) ? std::clamp(v/top, 0.f, 1.f) : 0.f);
     };
-
-    // Translucent limiter-wait fill
-    {
-        QPainterPath p;
-        p.moveTo(x0, r.bottom());
-        for (int i = 0; i < count_; ++i)
-            p.lineTo(x0 + double(i) * dx, yOf(waits_[size_t(i)]));
-        p.lineTo(x0 + double(count_ - 1) * dx, r.bottom());
-        g.fillPath(p, QColor(43, 212, 124, 34));
+    p.setRenderHint(QPainter::Antialiasing);
+    QPainterPath trace, wait;
+    trace.moveTo(x0, yOf(ft_[0]));
+    wait.moveTo(x0, plot_.bottom());
+    for (int i = 0; i < count_; ++i) {
+        double x = x0+i*dx;
+        if (i) trace.lineTo(x, yOf(ft_[i]));
+        wait.lineTo(x, yOf(waits_[i]));
     }
+    wait.lineTo(plot_.bottomRight());
+    p.fillPath(wait, QColor(84,166,232,24));
+    QPainterPath area = trace;
+    area.lineTo(plot_.bottomRight());
+    area.lineTo(x0, plot_.bottom());
+    QLinearGradient fade(plot_.topLeft(), plot_.bottomLeft());
+    fade.setColorAt(0, QColor(43,212,124,88));
+    fade.setColorAt(1, QColor(43,212,124,3));
+    p.fillPath(area, fade);
+    p.setPen(QPen(QColor("#2bd47c"), 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPath(trace);
 
-    // Dashed target line
-    if (targetMs_ > 0.0f) {
-        g.setPen(QPen(QColor(QStringLiteral("#9aa1ab")), 1, Qt::DashLine));
-        int y = int(yOf(targetMs_));
-        g.drawLine(r.left(), y, r.right(), y);
+    auto tag = [&](QString text, int x, int y, bool hover) {
+        int w = std::min(width()-10, p.fontMetrics().horizontalAdvance(text)+16);
+        int h = p.fontMetrics().height()+6;
+        QRect box(std::clamp(x, 5, width()-w-5), std::clamp(y, 5, height()-h-5), w, h);
+        p.setPen(QColor(hover ? "#40524b" : "#283d35"));
+        p.setBrush(QColor("#10191b"));
+        p.drawRoundedRect(box, 6, 6);
+        p.setPen(QColor(hover ? "#f2f5fa" : "#98cdb3"));
+        p.drawText(box, Qt::AlignCenter, p.fontMetrics().elidedText(text, Qt::ElideRight, w-8));
+    };
+    if (targetMs_ > 0 && targetMs_ <= top) {
+        int y = qRound(yOf(targetMs_));
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.setPen(QPen(QColor(190,240,214,155), 1, Qt::DashLine));
+        p.drawLine(int(plot_.left()), y, int(plot_.right()), y);
+        p.setRenderHint(QPainter::Antialiasing);
+        tag(QString("Target  %1 ms").arg(targetMs_, 0, 'f', 2), width(), y-26, false);
     }
-
-    // Frametime polyline
-    {
-        QPainterPath p;
-        p.moveTo(x0, yOf(ft_[0]));
-        for (int i = 1; i < count_; ++i)
-            p.lineTo(x0 + double(i) * dx, yOf(ft_[size_t(i)]));
-        g.setPen(QPen(QColor(kAccent), 1.5));
-        g.drawPath(p);
-    }
+    if (hoverX_ < x0-dx/2 || hoverX_ > plot_.right()+dx/2) return;
+    int i = std::clamp(qRound((hoverX_-x0)/dx), 0, count_-1);
+    QPointF point(x0+i*dx, yOf(ft_[i]));
+    p.setPen(QPen(QColor("#9aa3b2"), 1));
+    p.drawLine(QPointF(point.x(), plot_.top()), QPointF(point.x(), plot_.bottom()));
+    p.setPen(QPen(QColor("#f2f5fa"), 1.5));
+    p.setBrush(QColor(kAccent));
+    p.drawEllipse(point, 4, 4);
+    QString text = QString("%1 ms · wait %2 ms").arg(ft_[i], 0, 'f', 2).arg(waits_[i], 0, 'f', 1);
+    tag(text, hoverX_-p.fontMetrics().horizontalAdvance(text)/2-8,
+        point.y() < height()/2 ? height()-32 : 10, true);
 }
 
 } // namespace pacer

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0 — 2026-12-13
+
+Redesigned the Qt6 interface into a dark OLED telemetry cockpit, reduced background GUI resource usage, and added running version inspection with a secure GitHub Releases auto-updater.
+
+- **Telemetry Deck UI redesign (Qt6 Widgets, zero new dependencies)**:
+  - Pitch-black OLED palette (`#090b0e` canvas, `#0d1015` rail, `#11151b` deck cards) with tabular figures (`tnum`) across all live metrics and badges so readouts never jitter horizontally.
+  - Deduplicated `LIVE` / `PRESETS` sidebar rail with status indicators and right-aligned FPS pill badges, plus `Ctrl+,` settings navigation.
+  - Live-first hero oscilloscope card with giant FPS HUD, cached DPR-aware grid backdrop, translucent emerald gradient trace, and interactive hover-scrub readout; collapses cleanly when editing offline presets.
+  - Side-by-side **Frame Cap** and **Pacing Engine** control deck with custom pill toggles, active quick-divisor highlighting, stacked clickable method cards, warm-group Wayland-anchored tooltips, asymmetric hold-to-delete button, and floating Undo toast banner.
+  - Streamlined Settings into 4 tabs (merging Background limit into General) and made `install.sh` / `uninstall.sh` runs asynchronous so the UI never freezes.
+  - Respects KDE `AnimationDurationFactor` and `PACER_REDUCED_MOTION=1`.
+- **Lower GUI resource usage**:
+  - Automatic unfocused window throttling: slows `/proc` scans (`2s → 5s`) and caps graph redraws (`≤ 10 Hz`) while visible on another monitor; keeps **0 wakeups/sec** when hidden or minimized.
+  - Pre-rendered offscreen `FrameGraph` backdrop cache avoids redrawing grid lines and Y-axis ticks every frame.
+- **Version visibility & secure auto-updater**:
+  - Always-visible sidebar footer version pill (`v0.3.0`) opening an origin-aware update popover, plus a **Settings → App → Version & Updates** card displaying both the running GUI version and installed layer version (flagging mismatches).
+  - Security-hardened GitHub Releases updater: HTTPS + GitHub host allowlist with per-hop redirect verification, download/expansion size caps, optional SHA-256 checksum verification, pre-extraction tar-slip/symlink/special-file rejection, `0700` temporary staging, and atomic binary + layer installation via `install.sh`.
+  - Install-mode aware: supports one-click async update + restart for user (`~/.local`) installs and shows copyable package-manager guidance for system (`/usr`) installs. Respects `PACER_NO_UPDATE_CHECK=1` and `PACER_NO_DOWNLOAD=1`.
+
 ## 0.2.0 — 2026-11-20
 
 Complete native rewrite for lower resource usage, smaller disk footprint, tighter frame pacing, and lower latency.

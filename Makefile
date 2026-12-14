@@ -1,4 +1,4 @@
-VERSION := 0.2.0
+VERSION := 0.3.0
 
 CC  ?= gcc
 CXX ?= g++
@@ -34,9 +34,9 @@ CORE := $(SRC)/core.c
 HDRS := $(wildcard $(SRC)/*.h)
 
 GUI_DIR := gui_cpp
-GUI_MOC_HDRS := $(GUI_DIR)/names.h $(GUI_DIR)/widgets.h $(GUI_DIR)/graph.h \
+GUI_MOC_HDRS := $(GUI_DIR)/updater.h $(GUI_DIR)/names.h $(GUI_DIR)/widgets.h $(GUI_DIR)/graph.h \
                 $(GUI_DIR)/preset_page.h $(GUI_DIR)/settings_page.h $(GUI_DIR)/window.h
-GUI_LIB_SRCS := $(GUI_DIR)/config.cpp $(GUI_DIR)/live.cpp $(GUI_DIR)/names.cpp \
+GUI_LIB_SRCS := $(GUI_DIR)/updater.cpp $(GUI_DIR)/config.cpp $(GUI_DIR)/live.cpp $(GUI_DIR)/names.cpp \
                 $(GUI_DIR)/widgets.cpp $(GUI_DIR)/graph.cpp $(GUI_DIR)/preset_page.cpp \
                 $(GUI_DIR)/settings_page.cpp $(GUI_DIR)/window.cpp
 GUI_HDRS     := $(wildcard $(GUI_DIR)/*.h) $(SRC)/shm.h
@@ -97,6 +97,10 @@ build/tests/ctl_test: tests/ctl_test.c $(SRC)/shm.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -I$(SRC) -Wall -Wextra -o $@ tests/ctl_test.c
 
+build/tests/updater_test: tests/updater_test.cpp build/gui_obj/config.o build/gui_obj/updater.o build/gui_obj/moc_updater.o
+	@mkdir -p $(@D)
+	$(CXX) $(GUI_CXXFLAGS) -o $@ $^ $(GUI_LDFLAGS)
+
 build/tests/gui_layout_test: tests/gui_layout_test.cpp $(GUI_LIB_OBJS) $(GUI_MOC_OBJS) $(GUI_HDRS)
 	@mkdir -p $(@D)
 	$(CXX) $(GUI_CXXFLAGS) -o $@ tests/gui_layout_test.cpp $(GUI_LIB_OBJS) $(GUI_MOC_OBJS) $(GUI_LDFLAGS)
@@ -104,10 +108,11 @@ build/tests/gui_layout_test: tests/gui_layout_test.cpp $(GUI_LIB_OBJS) $(GUI_MOC
 clean:
 	rm -rf build
 
-test: build/tests/pacing_test build/pacer-ctl build/tests/ctl_test build/tests/gui_layout_test
+test: build/tests/pacing_test build/pacer-ctl build/tests/ctl_test build/tests/gui_layout_test build/tests/updater_test
 	build/tests/pacing_test 120 2
 	build/tests/ctl_test
-	PACER_NO_DOWNLOAD=1 QT_QPA_PLATFORM=offscreen build/tests/gui_layout_test
+	build/tests/updater_test
+	PACER_NO_DOWNLOAD=1 PACER_NO_UPDATE_CHECK=1 QT_QPA_PLATFORM=offscreen build/tests/gui_layout_test
 
 install: all
 	./install.sh

@@ -23,6 +23,7 @@
 #include <QScrollArea>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <memory>
 
 namespace pacer {
 
@@ -35,7 +36,7 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
     outer->addWidget(makeLabel(QStringLiteral("Settings"), QStringLiteral("title")));
 
     tabs_ = new QTabWidget();
-    tabs_->setDocumentMode(true);
+    tabs_->setDocumentMode(false);
     outer->addWidget(tabs_, 1);
 
     auto makeTab = [this](const QString &title) -> QVBoxLayout * {
@@ -56,39 +57,37 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
         auto *g = new QGridLayout();
         g->setHorizontalSpacing(12);
         g->setVerticalSpacing(6);
-        g->setColumnMinimumWidth(0, 170);
+        g->setColumnMinimumWidth(0, 126);
         g->setColumnStretch(2, 1);
         cl->addLayout(g);
         return g;
     };
 
     auto addRow = [](QGridLayout *g, int r, const QString &text, QWidget *w, const QString &hint = {}) {
-        g->addWidget(makeLabel(text, QStringLiteral("formlabel")), r, 0);
+        g->addWidget(makeLabel(text, QStringLiteral("formlabel"), true), r, 0);
         g->addWidget(w, r, 1);
-        if (!hint.isEmpty()) g->addWidget(makeLabel(hint, QStringLiteral("muted")), r, 2);
+        if (!hint.isEmpty()) g->addWidget(makeLabel(hint, QStringLiteral("muted"), true), r, 2);
     };
 
     QVBoxLayout *tGeneral = makeTab(QStringLiteral("General"));
     QVBoxLayout *tHotkeys = makeTab(QStringLiteral("Hotkeys"));
-    QVBoxLayout *tDisplay = makeTab(QStringLiteral("Display && OSD"));
-    QVBoxLayout *tBg      = makeTab(QStringLiteral("Background"));
-    QVBoxLayout *tApp     = makeTab(QStringLiteral("Application"));
+    QVBoxLayout *tOverlay = makeTab(QStringLiteral("Overlay"));
+    QVBoxLayout *tApp     = makeTab(QStringLiteral("App"));
 
     // --- Installation
     {
-        auto [c, cl] = makeCard(QStringLiteral("Installation"));
+        auto [c, cl] = makeCard(QStringLiteral("Vulkan layer"));
         installLbl_ = makeLabel({}, QStringLiteral("muted"), true);
-        cl->addWidget(installLbl_);
         auto *r = new QHBoxLayout();
-        installBtn_ = new QPushButton(QStringLiteral("Install / update"));
+        r->addWidget(installLbl_, 1);
+        installBtn_ = new TactileButton(QStringLiteral("Install / update"));
         installBtn_->setObjectName(QStringLiteral("primary"));
         connect(installBtn_, &QPushButton::clicked, this, [this]() { runScript(QStringLiteral("install.sh")); });
-        uninstallBtn_ = new QPushButton(QStringLiteral("Uninstall"));
+        uninstallBtn_ = new TactileButton(QStringLiteral("Uninstall"));
         uninstallBtn_->setObjectName(QStringLiteral("danger"));
         connect(uninstallBtn_, &QPushButton::clicked, this, [this]() { runScript(QStringLiteral("uninstall.sh")); });
         r->addWidget(installBtn_);
         r->addWidget(uninstallBtn_);
-        r->addStretch(1);
         cl->addLayout(r);
         if (sourceRootDir().isEmpty()) {
             installBtn_->hide();
@@ -104,11 +103,11 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
 
     // --- Defaults (General tab)
     {
-        auto [c, cl] = makeCard(QStringLiteral("Programs without a preset"));
+        auto [c, cl] = makeCard(QStringLiteral("Default for new games"));
         auto *g = makeForm(cl);
-        defEn_ = new QCheckBox(QStringLiteral("Limit every game by default"));
+        defEn_ = new ToggleSwitch(QStringLiteral("Limit games without a preset"));
         defEn_->setChecked(parseBool(s.value(QStringLiteral("default_enabled")), false));
-        defFps_ = new QDoubleSpinBox();
+        defFps_ = new DeckSpin();
         defFps_->setRange(FPS_MIN, FPS_MAX);
         defFps_->setSuffix(QStringLiteral(" fps"));
         {
@@ -116,12 +115,12 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
             double df = s.value(QStringLiteral("default_fps"), QStringLiteral("60")).toDouble(&ok);
             defFps_->setValue(ok && df >= FPS_MIN ? df : 60.0);
         }
-        defMode_ = new QComboBox();
+        defMode_ = new DeckCombo();
         defMode_->addItems({QStringLiteral("Smooth"), QStringLiteral("Low latency"), QStringLiteral("Balanced")});
         int dmi = kModes.indexOf(normalizeMode(s.value(QStringLiteral("default_mode"), QStringLiteral("smooth"))));
         defMode_->setCurrentIndex(dmi >= 0 ? dmi : 0);
         ignore_ = new QLineEdit(s.value(QStringLiteral("ignore")));
-        ignore_->setPlaceholderText(QStringLiteral("built-in: desktop shell, browsers, OBS, Discord…"));
+        ignore_->setPlaceholderText(QStringLiteral("Comma-separated keys"));
 
         connect(defEn_, &QCheckBox::toggled, this, [this](bool) { save(); });
         connect(defFps_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { save(); });
@@ -129,9 +128,9 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
         connect(ignore_, &QLineEdit::editingFinished, this, [this]() { save(); });
 
         addRow(g, 0, QStringLiteral("Default"), defEn_);
-        addRow(g, 1, QStringLiteral("Default / new preset limit"), defFps_);
-        addRow(g, 2, QStringLiteral("Default method"), defMode_);
-        addRow(g, 3, QStringLiteral("Never hook (comma-separated keys)"), ignore_);
+        addRow(g, 1, QStringLiteral("Frame cap"), defFps_);
+        addRow(g, 2, QStringLiteral("Pacing method"), defMode_);
+        addRow(g, 3, QStringLiteral("Ignore these keys"), ignore_);
         tGeneral->addWidget(c);
     }
 
@@ -150,12 +149,12 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
         for (int i = 0; i < 4; ++i) {
             QString k = QString::fromLatin1(kHkSpecs[i].first);
             auto *e = new HotkeyEdit(s.value(k));
-            e->setMinimumWidth(300);
+            e->setMinimumWidth(224);
             connect(e, &HotkeyEdit::changed, this, &SettingsPage::save);
             addRow(g, i, QString::fromUtf8(kHkSpecs[i].second), e);
             hk_.insert(k, e);
         }
-        hotkeysOn_ = new QCheckBox(QStringLiteral("Enabled"));
+        hotkeysOn_ = new ToggleSwitch(QStringLiteral("Enabled"));
         hotkeysOn_->setChecked(parseBool(s.value(QStringLiteral("hotkeys"), QStringLiteral("1")), true));
         connect(hotkeysOn_, &QCheckBox::toggled, this, [this](bool) { save(); });
         addRow(g, 4, QStringLiteral("Hotkeys"), hotkeysOn_);
@@ -163,10 +162,10 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
     }
 
     {
-        auto [c, cl] = makeCard(QStringLiteral("Increase / decrease steps through"));
+        auto [c, cl] = makeCard(QStringLiteral("Cap adjustments"));
         auto *g = makeForm(cl);
-        cycle_ = new QComboBox();
-        cycle_->addItem(QStringLiteral("Quick presets (from refresh rate)"), QStringLiteral("presets"));
+        cycle_ = new DeckCombo();
+        cycle_->addItem(QStringLiteral("Quick presets"), QStringLiteral("presets"));
         cycle_->addItem(QStringLiteral("Custom list"), QStringLiteral("custom"));
         cycle_->addItem(QStringLiteral("Fixed step"), QStringLiteral("step"));
         int cidx = cycle_->findData(s.value(QStringLiteral("hotkey_cycle"), QStringLiteral("presets")));
@@ -179,7 +178,7 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
         connect(cycleList_, &QLineEdit::editingFinished, this, &SettingsPage::save);
         addRow(g, 1, QStringLiteral("Custom FPS list"), cycleList_);
 
-        step_ = new QDoubleSpinBox();
+        step_ = new DeckSpin();
         step_->setRange(0.5, 1000.0);
         step_->setSuffix(QStringLiteral(" fps"));
         {
@@ -199,8 +198,10 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
     {
         auto [c, cl] = makeCard(QStringLiteral("Display"));
         auto *g = makeForm(cl);
-        hzCombo_ = new QComboBox();
-        hzCombo_->addItem(QStringLiteral("Auto (screen of this window)"), QStringLiteral("auto"));
+        hzCombo_ = new DeckCombo();
+        hzCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        hzCombo_->setMinimumContentsLength(9);
+        hzCombo_->addItem(QStringLiteral("Current screen"), QStringLiteral("auto"));
         for (QScreen *scr : QGuiApplication::screens()) {
             double r = scr->refreshRate();
             hzCombo_->addItem(QStringLiteral("%1 · %2 Hz").arg(scr->name()).arg(r, 0, 'f', 3),
@@ -208,7 +209,7 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
         }
         hzCombo_->addItem(QStringLiteral("Custom…"), QStringLiteral("custom"));
 
-        hzCustom_ = new QDoubleSpinBox();
+        hzCustom_ = new DeckSpin();
         hzCustom_->setRange(20.0, 1000.0);
         hzCustom_->setDecimals(3);
         hzCustom_->setSuffix(QStringLiteral(" Hz"));
@@ -233,20 +234,19 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
         hl->addWidget(hzCustom_);
         addRow(g, 0, QStringLiteral("Refresh rate"), hzRow);
         cl->addWidget(makeLabel(
-            QStringLiteral("Quick buttons and hotkey presets are FPS values that divide evenly into this "
-                           "refresh rate (plus 2× / 4× for high frame rates)."),
+            QStringLiteral("Quick caps and hotkey steps follow the display refresh rate."),
             QStringLiteral("muted"), true));
-        tDisplay->addWidget(c);
+        tGeneral->addWidget(c);
     }
 
     {
         auto [c, cl] = makeCard(QStringLiteral("On-screen display (Vulkan)"));
         auto *g = makeForm(cl);
-        osd_ = new QCheckBox(QStringLiteral("Show when the limit changes"));
+        osd_ = new ToggleSwitch(QStringLiteral("Show on cap changes"));
         osd_->setChecked(parseBool(s.value(QStringLiteral("osd"), QStringLiteral("1")), true));
-        osdAlways_ = new QCheckBox(QStringLiteral("Always show"));
+        osdAlways_ = new ToggleSwitch(QStringLiteral("Always show"));
         osdAlways_->setChecked(parseBool(s.value(QStringLiteral("osd_always"), QStringLiteral("0")), false));
-        osdSecs_ = new QDoubleSpinBox();
+        osdSecs_ = new DeckSpin();
         osdSecs_->setRange(0.5, 30.0);
         osdSecs_->setSuffix(QStringLiteral(" s"));
         {
@@ -260,38 +260,45 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
         addRow(g, 0, QStringLiteral("OSD"), osd_);
         addRow(g, 1, QString(), osdAlways_);
         addRow(g, 2, QStringLiteral("Visible for"), osdSecs_);
-        tDisplay->addWidget(c);
+        tOverlay->addWidget(c);
     }
 
     // --- Background
     {
         auto [c, cl] = makeCard(QStringLiteral("Background limit"));
         cl->addWidget(makeLabel(
-            QStringLiteral("Lower the limit while a game window is not focused (alt-tabbed) to save power and "
-                           "heat. Applies to programs with a preset; can be overridden per preset. "
-                           "X11 / XWayland / Proton games."),
+            QStringLiteral("Reduce power use when a game loses focus. Each preset can override this limit."),
             QStringLiteral("muted"), true));
         auto *g = makeForm(cl);
         double bgv = s.value(QStringLiteral("background_fps"), QStringLiteral("0")).toDouble();
-        bgOn_ = new QCheckBox(QStringLiteral("Enabled"));
+        bgOn_ = new ToggleSwitch(QStringLiteral("Enabled"));
         bgOn_->setChecked(bgv > 0.0);
-        bgVal_ = new QDoubleSpinBox();
+        bgVal_ = new DeckSpin();
         bgVal_->setRange(1.0, 1000.0);
         bgVal_->setDecimals(0);
         bgVal_->setSuffix(QStringLiteral(" fps"));
         bgVal_->setValue(bgv > 0.0 ? bgv : 30.0);
-        connect(bgOn_, &QCheckBox::toggled, this, [this](bool) { save(); });
+        bgVal_->setEnabled(bgOn_->isChecked());
+        connect(bgOn_, &QCheckBox::toggled, this, [this](bool on) {
+            bgVal_->setEnabled(on);
+            save();
+        });
         connect(bgVal_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { save(); });
-        addRow(g, 0, QStringLiteral("Background limit"), bgOn_);
-        addRow(g, 1, QStringLiteral("Limit to"), bgVal_);
-        tBg->addWidget(c);
+        auto *limit = new QWidget;
+        auto *row = new QHBoxLayout(limit);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(14);
+        row->addWidget(bgOn_);
+        row->addWidget(bgVal_);
+        addRow(g, 0, QStringLiteral("When unfocused"), limit);
+        tGeneral->insertWidget(2, c);
     }
 
     // --- Application
     {
         auto [c, cl] = makeCard(QStringLiteral("Application"));
         auto *g = makeForm(cl);
-        fontSize_ = new QDoubleSpinBox();
+        fontSize_ = new DeckSpin();
         fontSize_->setRange(0.0, 24.0);
         fontSize_->setDecimals(1);
         fontSize_->setSingleStep(0.5);
@@ -299,15 +306,15 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
         fontSize_->setSuffix(QStringLiteral(" pt"));
         fontSize_->setValue(s.value(QStringLiteral("gui_font_size"), QStringLiteral("0")).toDouble());
         connect(fontSize_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { save(); });
-        addRow(g, 0, QStringLiteral("Font size"), fontSize_,
-               QStringLiteral("font: ") + QApplication::font().family());
+        addRow(g, 0, QStringLiteral("UI text scale"), fontSize_,
+               QApplication::font().family());
 
-        tray_ = new QCheckBox(QStringLiteral("Close to system tray"));
+        tray_ = new ToggleSwitch(QStringLiteral("Close to system tray"));
         tray_->setChecked(parseBool(s.value(QStringLiteral("gui_close_to_tray"), QStringLiteral("0")), false));
         connect(tray_, &QCheckBox::toggled, this, [this](bool) { save(); });
         addRow(g, 1, QStringLiteral("Window"), tray_);
 
-        autostart_ = new QCheckBox(QStringLiteral("Start in tray on login"));
+        autostart_ = new ToggleSwitch(QStringLiteral("Start in tray on login"));
         autostart_->setChecked(isAutostartEnabled());
         connect(autostart_, &QCheckBox::toggled, this, &SettingsPage::onAutostartToggled);
         addRow(g, 2, QString(), autostart_);
@@ -325,22 +332,62 @@ SettingsPage::SettingsPage(MainWindow *win, QWidget *parent) : QWidget(parent), 
                            "game executables built from Discord's public game list, then initials of installed "
                            "titles (ffxvi → Final Fantasy XVI). Your process list never leaves this PC."),
             QStringLiteral("muted"), true));
-        namesAuto_ = new QCheckBox(QStringLiteral("Download the game list automatically (first run, then monthly)"));
+        namesAuto_ = new ToggleSwitch(QStringLiteral("Update automatically each month"));
         namesAuto_->setChecked(parseBool(s.value(QStringLiteral("names_auto"), QStringLiteral("1")), true));
         connect(namesAuto_, &QCheckBox::toggled, this, [this](bool) { save(); });
         cl->addWidget(namesAuto_);
         auto *nr = new QHBoxLayout();
-        namesBtn_ = new QPushButton(QStringLiteral("Update game list"));
+        namesBtn_ = new TactileButton(QStringLiteral("Update game list"));
         namesBtn_->setToolTip(QStringLiteral("Downloads the public list from discord.com once (~13 MB, nothing is uploaded)"));
         connect(namesBtn_, &QPushButton::clicked, win_, &MainWindow::updateNames);
-        namesLbl_ = makeLabel({}, QStringLiteral("muted"));
+        namesLbl_ = makeLabel({}, QStringLiteral("muted"), true);
         nr->addWidget(namesBtn_);
         nr->addWidget(namesLbl_, 1);
         cl->addLayout(nr);
         tApp->addWidget(c);
     }
 
-    for (QVBoxLayout *t : {tGeneral, tHotkeys, tDisplay, tBg, tApp}) t->addStretch(1);
+    {
+        auto [card, column] = makeCard("Version & Updates");
+        auto *updater = win_->updater();
+        auto *grid = makeForm(column);
+        auto *gui = makeLabel("v" + updater->installInfo().guiVersion, "chip");
+        auto *layer = makeLabel({}, "good");
+        auto *mode = makeLabel({}, "formlabel");
+        for (auto *label : {gui, layer, mode}) {
+            auto f = label->font();
+            applyTabularNums(f);
+            label->setFont(f);
+            label->setTextFormat(Qt::PlainText);
+        }
+        addRow(grid, 0, "Running GUI", gui);
+        addRow(grid, 1, "Installed layer", layer);
+        addRow(grid, 2, "Install mode", mode);
+        auto refresh = [=] {
+            const auto &info = updater->installInfo();
+            layer->setText("● " + layerStatus(info));
+            repolish(layer, info.layerMismatch || !info.layerInstalled ? "warning" :
+                            info.layerVersion.isEmpty() ? "muted" : "good");
+            layer->setToolTip(info.layerManifestPath);
+            switch (info.kind) {
+            case InstallKind::UserLocal: mode->setText("User (~/.local)"); break;
+            case InstallKind::PackageManaged: mode->setText("System (" + info.installPrefix + ")"); break;
+            case InstallKind::SourceCheckout: mode->setText("Source checkout"); break;
+            case InstallKind::Unknown: mode->setText("Unknown"); break;
+            }
+        };
+        connect(updater, &Updater::installInfoChanged, this, refresh);
+        refresh();
+        updateAuto_ = new ToggleSwitch("Check GitHub Releases daily (no telemetry)");
+        updateAuto_->setObjectName("updateAuto");
+        updateAuto_->setChecked(parseBool(s.value("update_auto", "1"), true));
+        connect(updateAuto_, &QCheckBox::toggled, this, [this] { save(); });
+        column->addWidget(updateAuto_);
+        column->addWidget(makeUpdateControls(win_));
+        tApp->insertWidget(0, card);
+    }
+
+    for (QVBoxLayout *t : {tGeneral, tHotkeys, tOverlay, tApp}) t->addStretch(1);
     refreshNamesInfo();
     onCycleChanged(false);
 }
@@ -412,6 +459,7 @@ void SettingsPage::save() {
     else s.remove(QStringLiteral("ignore"));
 
     s.insert(QStringLiteral("gui_close_to_tray"), tray_->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
+    s.insert("update_auto", updateAuto_->isChecked() ? "1" : "0");
     s.insert(QStringLiteral("names_auto"), namesAuto_->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
 
     QString oldFont = win_->settingsData().value(QStringLiteral("gui_font_size"), QStringLiteral("0"));
@@ -433,19 +481,19 @@ void SettingsPage::onAutostartToggled(bool on) {
         autostart_->blockSignals(true);
         autostart_->setChecked(!on);
         autostart_->blockSignals(false);
-        QMessageBox::warning(this, QStringLiteral("Pacer"), QStringLiteral("Could not update autostart: ") + err);
+        win_->showToast(QStringLiteral("Could not update autostart: ") + err);
     }
 }
 
 void SettingsPage::refreshInstall() {
-    QString found = findInstalledLayerManifest();
+    win_->updater()->refreshInstallInfo();
+    QString found = win_->updater()->installInfo().layerManifestPath;
+    installLbl_->setToolTip(found);
     if (!found.isEmpty()) {
-        installLbl_->setText(QStringLiteral("<span style='color:%1'>● Installed</span> — %2")
-                                 .arg(QString::fromLatin1(kAccent), found.toHtmlEscaped()));
+        installLbl_->setText(QStringLiteral("<span style='color:#4ee898'>● Installed</span>"));
     } else {
         installLbl_->setText(QStringLiteral(
-            "<span style='color:#ffb454'>● Vulkan layer not installed</span> — "
-            "games are not limited until it is installed."));
+            "<span style='color:#ffc861'>● Not installed</span>"));
     }
 }
 
@@ -453,20 +501,49 @@ void SettingsPage::runScript(const QString &name) {
     QString root = sourceRootDir();
     QString script = root + QLatin1Char('/') + name;
     if (root.isEmpty() || !QFileInfo::exists(script)) {
-        QMessageBox::warning(this, QStringLiteral("Pacer"), script + QStringLiteral(" not found"));
+        win_->showToast(name + " not found");
         return;
     }
-    QProcess proc;
-    proc.start(QStringLiteral("sh"), {script});
-    proc.waitForFinished(120000);
-    refreshInstall();
-    QString out = QString::fromUtf8(proc.readAllStandardOutput() + proc.readAllStandardError());
-    if (out.size() > 3000) out = out.right(3000);
-    if (out.isEmpty()) out = QStringLiteral("done");
-    if (proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0)
-        QMessageBox::information(this, QStringLiteral("Pacer"), out);
-    else
-        QMessageBox::warning(this, QStringLiteral("Pacer"), out);
+    if (!installBtn_->isEnabled()) return;
+    auto *proc = new QProcess(this);
+    proc->setWorkingDirectory(root);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    installBtn_->setEnabled(false);
+    uninstallBtn_->setEnabled(false);
+    auto *active = name == "install.sh" ? installBtn_ : uninstallBtn_;
+    const QString original = active->text();
+    active->setText("Running…");
+    auto done = std::make_shared<bool>(false);
+    auto finish = [this, active, original, proc, done](bool ok) {
+        if (*done) return;
+        *done = true;
+        active->setText(original);
+        installBtn_->setEnabled(true);
+        uninstallBtn_->setEnabled(true);
+        refreshInstall();
+        QString log = QString::fromUtf8(proc->readAll()).trimmed().right(3000);
+        if (log.isEmpty() && !ok) log = proc->errorString();
+        proc->deleteLater();
+        QString message = original + (ok ? " completed" : " failed");
+        if (log.isEmpty()) {
+            win_->showToast(message);
+            return;
+        }
+        win_->showToast(message, "Details", [this, message, log] {
+            auto *box = new QMessageBox(QMessageBox::Information, "Pacer", message, QMessageBox::Ok, this);
+            box->setDetailedText(log);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->setWindowModality(Qt::NonModal);
+            box->show();
+        }, 8000);
+    };
+    connect(proc, &QProcess::finished, this, [finish](int code, QProcess::ExitStatus status) {
+        finish(status == QProcess::NormalExit && code == 0);
+    });
+    connect(proc, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) finish(false);
+    });
+    proc->start("sh", {script});
 }
 
 } // namespace pacer
